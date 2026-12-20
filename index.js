@@ -133,6 +133,14 @@ function emptyProvider(first, last) {
   }
 }
 
+function seedActiveProviders(merged, activeProviders) {
+  for (const provider of activeProviders) {
+    if (!INTERNAL_PROVIDER.test(provider.id) && !merged.has(provider.id)) {
+      merged.set(provider.id, emptyProvider(null, null))
+    }
+  }
+}
+
 /** One file's contribution, keyed by provider id. Events keep their time. */
 function aggregateFile(file) {
   const text = readSessionText(file)
@@ -446,7 +454,9 @@ async function summary() {
   let activeIds = null
   if (llmService) {
     try {
-      activeIds = new Set(llmService.listProviders().map((provider) => provider.id))
+      const activeProviders = llmService.listProviders()
+      activeIds = new Set(activeProviders.map((provider) => provider.id))
+      seedActiveProviders(merged, activeProviders)
     } catch {
       activeIds = null
     }
@@ -523,6 +533,8 @@ async function respond() {
     },
   })
 }
+
+export const __test = { seedActiveProviders }
 
 export function apply(ctx) {
   // Credentials must be injected before they can be read; the data route is

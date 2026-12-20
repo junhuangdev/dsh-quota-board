@@ -1,90 +1,41 @@
-# 订阅与 API 额度
+# API 额度
 
-左侧栏的「API 额度」入口打开这个页面。首屏只回答一个问题：**各家的 5 小时、每周、每月窗口各用了百分之多少，累计多少 token**。点任意一行展开细节。
+输入框上方常驻一条「还剩多少」，写消息和等任务时都在。点一下就在原地展开当前模型所属服务商的额度明细，不再需要离开对话去另一个页面。
+
+## 看什么
+
+- 当前会话模型所属服务商（例如 `OpenCode Go`）在 5 小时、周、月三个窗口的**剩余百分比**。
+- 圆环显示三个窗口里最紧的那个；剩余 ≤20% 转橙色，剩 0% 转红色并写「已用尽」；恢复倒计时在展开层。
+- 窄屏（≤480px）时服务商和指标分两行；更宽时指标容器也会按需换行，不会因为「已用尽」等文字把条撑出输入区。
+- 点击额度条，原地向上展开：
+  - 5 小时 / 周 / 月额度：剩余百分比、进度条、重置倒计时、已用百分比。
+  - 服务商名和「更新于 HH:mm · 每 30 秒自动刷新」。
+- 再点一次、按 Esc 或点外面收起；Enter / Space 可开关。不在页面间跳转，不写 URL，不挡输入焦点。
+
+旧的左侧「API 额度」入口和独立看板已移除。历史累计、模型分布、本机 token 统计不再展示；本机 token 永远不冒充服务商额度。
 
 ## 数据来源
 
-两类事实分开取，页面上不混为一谈：
+| 服务商 | 额度形态 | 来源 |
+| --- | --- | --- |
+| OpenCode Go | 5 小时 / 每周 / 每月窗口 | 官方用量接口（`OPENCODE_GO_API_KEY`） |
+| 火山引擎 Ark | 5 小时 / 每周 / 每月 AFP 窗口 | 控制面 `GetAFPUsage`（`VOLC_ACCESSKEY` / `VOLC_SECRETKEY`） |
+| DeepSeek 官方（账号登录） | 充值余额 + 赠金 | Host 的 `deepseekAccount.getBalance()` |
+| 其他 / 无官方接口 | 不出条 | 不显示，也不把本机用量当额度 |
 
-| 类型 | 来源 | 用于 |
-|---|---|---|
-| `windows` | 服务商自己的用量接口 | 5 小时 / 每周 / 每月的已用百分比与重置时间 |
-| `local` | `~/.dsh/sessions` 会话日志 | 各家累计、以及三个窗口的本机 token 用量 |
+当前模型由客户端 `modelDirectories` 的会话级选择决定；Host 汇总会把「有路由但还没有历史调用」的 active provider 也补进来，所以切到一家从没用过的服务商也能读到官方窗口。没有余额字段、没有窗口或没有官方数据的 provider 不会出条；凭据/接口报错时显示「额度暂不可用」，而不是 0%。
 
-目前接通用量接口的只有 **OpenCode Go**：
+## 行为
 
-```
-GET https://opencode.ai/zen/go/v1/usage
-Authorization: Bearer <OPENCODE_GO_API_KEY>
-→ {"usage":{"rolling":{"status":"ok","percent":1,"resetsAt":"…"},"weekly":{…},"monthly":{…}}}
-```
+- 一个页面共用一个数据 feed：挂载时拉 `/quota-board/data.json`，每 30 秒刷新，切回标签页时刷新；多实例不重复请求。
+- 单个窗口缺失时显示 `—`；不拿其它窗口或本机数据替代。
+- 缺重置时间时写「重置时间未知」；读屏也听到缺窗口的那一项是「暂无数据」，不会悄悄少报。
+- 取数或服务商接口失败时，保留上一次成功结果：收起条显示「上次结果」并写进 aria-label，展开层写「刷新失败，显示 HH:mm 的结果」/「额度刷新失败」，不显示假的 0%。窗口、余额分别记上次成功时间 `windowAt` / `balanceAt`。
+- 界面全用 DSH 主题 token 与现有 locale；正常/警告/危险色由 token 与 `label-primary` 混合，保证浅色与深色的文字及进度条对比度；`windowStale` / `balanceStale` 由客户端把上次成功的窗口/余额和最新错误对齐，不是 Host 的额度数据。
 
-key 通过 DSH 凭据服务解析（`OPENCODE_GO_API_KEY`），不写进配置。结果缓存 60 秒。
+## 文件与测试
 
-## 各家情况
-
-- **OpenCode Go**：三个窗口的百分比直接来自接口。
-- **DeepSeek 官方（账号登录）**：显示账户余额。走 Host 的 `ctx.deepseekAccount.getBalance()`，用的是登录授权本身，不需要 API Key，也不需要再登录一次。余额和赠金按币种分开显示，页面名字下方一行是充值余额，展开行里另有赠金。
-- **火山引擎 Ark**：显示 AFP 额度。接口是 `POST https://ark.cn-beijing.volcengineapi.com/?Action=GetAFPUsage&Version=2024-01-01`，返回 5 小时 / 近一天 / 近一周 / 近一月的 `Quota` / `Used`（单位 AFP），百分比 = `Used / Quota`。它**只认 IAM Access Key 的 V4 HMAC-SHA256 签名**，推理用的 `ark-...` 套餐 key 会被拒（`InvalidAuthorization`）。
-
-### 配置火山 AK/SK
-
-1. 打开 <https://console.volcengine.com/iam/keymanage> 新建一对 Access Key（只读 `ArkReadOnlyAccess` 就够）。
-2. 把两个值存进 DSH 凭据（`~/.dsh/.credentials.yaml` 的 `refs` 段），名字用 `VOLC_ACCESSKEY` 和 `VOLC_SECRETKEY`；也兼容 `VOLC_ACCESS_KEY` / `VOLC_SECRET_KEY` 等别名。
-3. 保存后页面下一轮刷新就会拉取；没配置时，展开行会显示「未配置火山 Access Key」。
-
-签名实现见 `volcHeaders()`；`Used` / `Quota` 用字符串返回，按数值比较。
-
-没有接口的服务，三个窗口格子里显示的是「本机 X tokens」——那是用量，不是额度百分比。
-
-## 已停用的路由
-
-Host 半通过 `ctx.llm.listProviders()` 取得当前仍然注册的路由，给不在列表里的服务标 `active: false`。这类服务仍会从历史日志里统计出来，但**页面直接不显示**，合计也不含它们；接口返回值里保留，便于排查。
-
-例如 2026-11-27 停用的 `deepseek-official`（DeepSeek 官方 API Key 路由）就属于这一类。
-
-## 接口
-
-```
-GET /quota-board/data.json
-```
-
-```json
-{
-  "generatedAt": 1795707000000,
-  "source": "/Users/jun/.dsh/sessions",
-  "scanned": { "files": 77, "unreadable": 0 },
-  "providers": [
-    {
-      "id": "opencode-go", "active": true, "name": "OpenCode Go", "auth": "订阅", "known": true,
-      "calls": 260, "input": 700000, "output": 200000, "cache": 23000000, "total": 32036810,
-      "firstUsed": 1795701000000, "lastUsed": 1795706900000,
-      "local": { "fiveHour": 32036810, "weekly": 32036810, "monthly": 32036810 },
-      "windows": {
-        "fiveHour": { "percent": 1, "status": "ok", "resetsAt": "2026-11-26T16:30:27.000Z" },
-        "weekly": { "percent": 0, "status": "ok", "resetsAt": "2026-11-30T00:00:00.000Z" },
-        "monthly": { "percent": 0, "status": "ok", "resetsAt": "2026-12-26T10:26:55.000Z" }
-      },
-      "windowsError": null,
-      "balance": null,
-      "models": [{ "model": "deepseek-v4.1-flash", "calls": 260 }]
-    }
-  ],
-  "totals": { "calls": 5091, "input": 13820116, "output": 4837052, "cache": 903820672, "total": 922477840 }
-}
-```
-
-`windows` 为 `null` 表示该服务没有可用的用量接口；`windowsError` 说明为什么取不到。`active` 为 `false` 表示该路由已不在运行中的 LLM 服务里（被禁用），`totals` 只累计 `active` 的服务。
-
-## 页面行为
-
-- 打开时拉一次，之后每 30 秒、以及切回标签页时刷新；右上角有「刷新」和更新时间。
-- 百分比格：进度条 + 「已用 X% · 余 Y%」+ 重置时间；≥80% 时进度条转为警示色。
-- 点一行展开：调用次数、输入/输出/缓存、首次与最近使用、模型分布、数据来源、接口报错。
-- 拉取失败时保留上次数据并显示「重试」。
-
-## 实现说明
-
-会话日志是逐批追加的**多帧 zstd** 拼接文件，`node:zlib` 的 `zstdDecompressSync` 只解第一帧。Host 半先扫描帧边界（帧头 + 3 字节块头逐块跳过），再逐帧解压拼接，等价于 `zstd -dc`。解析结果按文件 mtime + size 缓存：首次全量约 1.5 秒，之后十几毫秒。
-
-旧版本写入浏览器 `localStorage` 的手工记录已不再读取。
+- Host：`index.js`（仍发布只读 `/quota-board/data.json`）
+- Client：`client.js`（`conversation.input.dock`，id `quota-watch`，order 30）
+- 数据边界/换算/降级测试：`node test/quota-watch.test.mjs`
+- 版本：`0.2.0`

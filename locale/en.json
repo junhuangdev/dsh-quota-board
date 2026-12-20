@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "Subscriptions & API quota",
-    "description": "The first screen shows used and remaining percent for the 5-hour, weekly and monthly windows plus cumulative tokens. Percentages come from provider usage APIs (OpenCode Go today); services without one show local token counts. Click a row for detail."
+    "title": "API quota",
+    "description": "A quiet strip above the composer shows the current model provider's remaining quota for the 5-hour, weekly and monthly windows. Click to expand details in place. Only official provider usage data and account balance are shown — local token counts are never presented as quota."
   }
 }
