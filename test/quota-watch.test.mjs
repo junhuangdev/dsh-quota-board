@@ -145,6 +145,51 @@ const plain = (value) => JSON.parse(JSON.stringify(value))
   assert.equal(states[2].available, false)
 }
 
+{
+  const now = Date.UTC(2026, 11, 20, 8, 0, 0)
+  const deepseek = {
+    id: 'deepseek-account',
+    name: 'DeepSeek 官方',
+    active: true,
+    balance: {
+      wallets: [{ currency: 'CNY', balance: '12.3' }],
+      bonusWallets: [{ currency: 'CNY', balance: '2' }],
+    },
+    balanceAt: 1000,
+  }
+  const summary = t.summarizeOtherProvider(deepseek, now, tr)
+  assert.equal(summary.kind, 'balance')
+  assert.equal(summary.value, '¥12.30')
+  assert.equal(summary.main.value, '¥12.30')
+  assert.equal(summary.groups.length, 2)
+  assert.equal(summary.stale, false)
+  assert.equal(summary.dataAt, 1000)
+
+  const bonusOnly = t.summarizeOtherProvider({
+    ...deepseek,
+    balance: { wallets: [], bonusWallets: [{ currency: 'CNY', balance: '2' }] },
+  }, now, tr)
+  assert.equal(bonusOnly.kind, 'balance')
+  assert.equal(bonusOnly.value, null)
+  assert.equal(bonusOnly.main, null)
+  assert.equal(bonusOnly.groups.length, 1)
+  assert.equal(bonusOnly.groups[0].value, '¥2.00')
+
+  const windows = t.summarizeOtherProvider({
+    id: 'windows-other',
+    active: true,
+    windows: { fiveHour: { percent: 27 }, weekly: { percent: 42 }, monthly: { percent: 90 } },
+  }, now, tr)
+  assert.equal(windows.kind, 'windows')
+  assert.equal(windows.worst.remaining, 10)
+  assert.equal(windows.worst.def.key, 'monthly')
+
+  const volcano = { ...deepseek, id: 'volcengine', name: '火山引擎 Ark', windows: { fiveHour: { percent: 3 } }, balance: null }
+  assert.equal(t.summarizeOtherProvider(volcano, now, tr), null)
+  assert.equal(t.summarizeOtherProvider({ ...deepseek, active: false }, now, tr), null)
+  assert.equal(t.summarizeOtherProvider({ id: 'no-data', active: true, windows: null, balance: null }, now, tr), null)
+}
+
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 const response = (payload, status = 200) => ({
   ok: status >= 200 && status < 300,

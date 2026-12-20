@@ -14,12 +14,19 @@ window.__ModuleLoader__.load({
       { key: 'weekly', shortKey: 'weekShort', labelKey: 'weekLabel' },
       { key: 'monthly', shortKey: 'monthShort', labelKey: 'monthLabel' },
     ]
+    const HIDDEN_PROVIDER_IDS = new Set(['volcengine'])
 
     const DICT = {
       zh: {
         _lang: 'zh',
         remaining: '还剩',
         quotaRemainingTitle: '额度还剩',
+        quotaOverviewTitle: '额度总览',
+        otherQuotas: '其他额度',
+        tightest: '最紧',
+        sourceCount: '{n} 家',
+        accountBadge: '账号',
+        planBadge: '套餐',
         balance: '余额',
         fiveHourShort: '5小时',
         weekShort: '周',
@@ -46,6 +53,7 @@ window.__ModuleLoader__.load({
         stale: '刷新失败，显示上次结果',
         staleAt: '刷新失败，显示 {time} 的结果',
         staleTag: '上次结果',
+        staleTagShort: '上次',
         refreshFailed: '额度刷新失败',
         unavailable: '额度暂不可用',
         quotaDetails: '额度详情',
@@ -60,6 +68,12 @@ window.__ModuleLoader__.load({
         _lang: 'en',
         remaining: 'left',
         quotaRemainingTitle: 'Quota remaining',
+        quotaOverviewTitle: 'Quota overview',
+        otherQuotas: 'Other quotas',
+        tightest: 'lowest',
+        sourceCount: '{n} providers',
+        accountBadge: 'Account',
+        planBadge: 'Plan',
         balance: 'Balance',
         fiveHourShort: '5h',
         weekShort: 'Weekly',
@@ -86,6 +100,7 @@ window.__ModuleLoader__.load({
         stale: 'Refresh failed — showing last result',
         staleAt: 'Refresh failed — showing result from {time}',
         staleTag: 'Last result',
+        staleTagShort: 'Last',
         refreshFailed: 'Quota refresh failed',
         unavailable: 'Quota unavailable',
         quotaDetails: 'Quota details',
@@ -339,6 +354,8 @@ window.__ModuleLoader__.load({
   margin: 0 auto;
   display: flex;
   justify-content: flex-end;
+  container-type: inline-size;
+  container-name: dsh-quota-watch;
   box-sizing: border-box;
   font: inherit;
   line-height: 1.4;
@@ -352,8 +369,9 @@ window.__ModuleLoader__.load({
   display: inline-flex;
   align-items: center;
   max-width: 100%;
+  height: 32px;
   min-height: 32px;
-  padding: 6px 8px 6px 9px;
+  padding: 0 8px 0 9px;
   border: 1px solid var(--dsw-alias-border-l3);
   border-radius: 11px;
   background: var(--dsw-alias-bg-layer-1);
@@ -428,7 +446,9 @@ window.__ModuleLoader__.load({
   margin: 0 9px 0 10px;
   background: var(--dsw-alias-border-l3);
 }
-.dsh-quota-watch-metrics { display: inline-flex; flex-wrap: wrap; align-items: baseline; min-width: 0; row-gap: 3px; }
+.dsh-quota-watch-primary-full { display: inline-flex; align-items: baseline; white-space: nowrap; }
+.dsh-quota-watch-primary-compact { display: none; align-items: baseline; white-space: nowrap; }
+.dsh-quota-watch-metrics { display: inline-flex; align-items: baseline; min-width: 0; white-space: nowrap; }
 .dsh-quota-watch-item { display: inline-flex; align-items: baseline; margin-right: 12px; white-space: nowrap; }
 .dsh-quota-watch-metrics .dsh-quota-watch-item:last-child { margin-right: 0; }
 .dsh-quota-watch-label { color: var(--dsw-alias-label-secondary); font-size: 11.5px; margin-right: 4px; }
@@ -442,6 +462,17 @@ window.__ModuleLoader__.load({
 .dsh-quota-watch-item.is-empty .dsh-quota-watch-value { color: var(--dsw-alias-label-secondary); }
 .dsh-quota-watch-note { display: none; margin-left: 5px; font-size: 10.5px; font-weight: 600; color: var(--quota-tone); }
 .dsh-quota-watch-item.is-danger .dsh-quota-watch-note { display: inline; }
+.dsh-quota-watch-other-stack { display: inline-flex; flex: 0 1 auto; align-items: baseline; min-width: 0; overflow: hidden; white-space: nowrap; }
+.dsh-quota-watch-other { display: inline-flex; align-items: baseline; white-space: nowrap; }
+.dsh-quota-watch-other-name { color: var(--dsw-alias-label-primary); font-size: 11.5px; font-weight: 620; letter-spacing: .005em; white-space: nowrap; }
+.dsh-quota-watch-other-word { margin-left: 6px; white-space: nowrap; }
+.dsh-quota-watch-other-value { margin-left: 3px; color: var(--dsw-alias-label-primary); font-size: 12px; font-weight: 680; font-variant-numeric: tabular-nums; letter-spacing: .005em; white-space: nowrap; }
+.dsh-quota-watch-other-metric { display: inline-flex; align-items: baseline; margin-left: 3px; white-space: nowrap; }
+.dsh-quota-watch-other.is-warn .dsh-quota-watch-label,
+.dsh-quota-watch-other.is-warn .dsh-quota-watch-value { color: var(--quota-warn-tone); }
+.dsh-quota-watch-other.is-danger .dsh-quota-watch-label,
+.dsh-quota-watch-other.is-danger .dsh-quota-watch-value { color: var(--quota-danger-tone); }
+.dsh-quota-watch-other-sep { margin: 0 6px; color: var(--dsw-alias-label-secondary); }
 .dsh-quota-watch-stale-tag {
   display: inline-flex;
   align-items: center;
@@ -457,6 +488,7 @@ window.__ModuleLoader__.load({
   line-height: 1;
   white-space: nowrap;
 }
+.dsh-quota-watch-stale-short { display: none; }
 .dsh-quota-watch-chevron {
   width: 14px;
   height: 14px;
@@ -482,7 +514,9 @@ window.__ModuleLoader__.load({
   box-shadow: var(--dsw-shadow-lv3);
   animation: dsh-quota-watch-in .14s ease-out;
 }
-.dsh-quota-watch-panel-head { padding: 15px 17px 12px 18px; }
+.dsh-quota-watch-panel-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 15px 17px 12px 18px; }
+.dsh-quota-watch-panel-heading { min-width: 0; }
+.dsh-quota-watch-panel-count { flex: none; padding-top: 2px; color: var(--dsw-alias-label-secondary); font-size: 10.5px; line-height: 1.4; white-space: nowrap; }
 .dsh-quota-watch-panel-title { margin: 0; color: var(--dsw-alias-label-primary); font-size: 15px; font-weight: 650; line-height: 1.3; letter-spacing: -.01em; }
 .dsh-quota-watch-panel-sub { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 5px; color: var(--dsw-alias-label-secondary); font-size: 10.5px; line-height: 1.4; }
 .dsh-quota-watch-provider-pill {
@@ -515,6 +549,21 @@ window.__ModuleLoader__.load({
 .dsh-quota-watch-balance-row { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; color: var(--dsw-alias-label-secondary); font-size: 12.5px; }
 .dsh-quota-watch-balance-value { color: var(--dsw-alias-label-primary); font-weight: 650; font-variant-numeric: tabular-nums; text-align: right; overflow-wrap: anywhere; }
 .dsh-quota-watch-panel-error { padding: 2px 18px 16px; color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 1.65; overflow-wrap: anywhere; }
+.dsh-quota-watch-panel-others { padding: 0 18px 14px; }
+.dsh-quota-watch-others-title { padding: 10px 0 8px; border-top: 1px solid var(--dsw-alias-border-l1); color: var(--dsw-alias-label-secondary); font-size: 10.5px; font-weight: 600; letter-spacing: .02em; }
+.dsh-quota-watch-other-card { padding: 10px 12px 11px; border: 1px solid var(--dsw-alias-border-l1); border-radius: 12px; background: var(--dsw-alias-bg-layer-1); }
+.dsh-quota-watch-other-card + .dsh-quota-watch-other-card { margin-top: 8px; }
+.dsh-quota-watch-other-card-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.dsh-quota-watch-other-card-name { color: var(--dsw-alias-label-primary); font-size: 12.5px; font-weight: 650; }
+.dsh-quota-watch-other-card-head .dsh-quota-watch-stale-tag { margin-left: 0; }
+.dsh-quota-watch-other-wallets { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px 30px; }
+.dsh-quota-watch-other-wallet { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.dsh-quota-watch-other-wallet-label { color: var(--dsw-alias-label-secondary); font-size: 10.5px; }
+.dsh-quota-watch-other-wallet-value { color: var(--dsw-alias-label-primary); font-size: 19px; font-weight: 680; line-height: 1.15; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+.dsh-quota-watch-other-wallet.is-bonus .dsh-quota-watch-other-wallet-value { color: var(--dsw-alias-label-secondary); font-size: 15px; line-height: 1.45; font-weight: 620; }
+.dsh-quota-watch-other-windows .dsh-quota-watch-row { padding: 8px 0; }
+.dsh-quota-watch-other-windows .dsh-quota-watch-row:first-child { padding-top: 2px; }
+.dsh-quota-watch-other-windows .dsh-quota-watch-row:last-child { padding-bottom: 2px; }
 .dsh-quota-watch-panel-foot {
   display: flex;
   align-items: center;
@@ -537,33 +586,60 @@ window.__ModuleLoader__.load({
   from { opacity: 0; transform: translateY(4px) scale(.985); }
   to { opacity: 1; transform: none; }
 }
-@media (max-width: 600px) {
+@container dsh-quota-watch (max-width: 648px) {
+  .dsh-quota-watch-primary-full { display: none; }
+  .dsh-quota-watch-primary-compact { display: inline-flex; }
   .dsh-quota-watch-provider { max-width: 96px; }
   .dsh-quota-watch-item { margin-right: 8px; }
   .dsh-quota-watch-word { margin-left: 5px; font-size: 10.5px; }
   .dsh-quota-watch-divider { margin: 0 6px; }
+  .dsh-quota-watch-primary-compact .dsh-quota-watch-metrics { margin-left: 2px; }
+  .dsh-quota-watch-primary-compact .dsh-quota-watch-note { display: none; }
+  .dsh-quota-watch-stale-long { display: none; }
+  .dsh-quota-watch-stale-short { display: inline; }
+  .dsh-quota-watch[data-stale="true"] .dsh-quota-watch-primary-compact .dsh-quota-watch-word,
+  .dsh-quota-watch[data-stale="true"] .dsh-quota-watch-other-word { display: none; }
+  .dsh-quota-watch[data-stale="true"][data-mode="balance"] .dsh-quota-watch-word { display: none; }
+  .dsh-quota-watch[data-stale="true"] .dsh-quota-watch-primary-compact .dsh-quota-watch-metrics { margin-left: 4px; }
+  .dsh-quota-watch[data-stale="true"] .dsh-quota-watch-other-value { margin-left: 4px; }
 }
-@media (max-width: 480px) {
-  .dsh-quota-watch-strip {
-    height: auto;
-    min-height: 32px;
-    flex-wrap: wrap;
-    padding: 6px 8px;
-    row-gap: 2px;
-  }
-  .dsh-quota-watch-divider { display: none; }
-  .dsh-quota-watch-chevron { order: 4; margin-left: auto; }
-  .dsh-quota-watch-metrics {
-    order: 5;
-    flex: 1 0 100%;
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    padding-left: 22px;
-    margin-top: 1px;
-    row-gap: 3px;
-  }
-  .dsh-quota-watch-stale-tag { order: 3; margin-left: 5px; }
+@container dsh-quota-watch (max-width: 390px) {
+  .dsh-quota-watch-gauge { display: none; }
+  .dsh-quota-watch-strip { padding: 0 5px 0 6px; }
+  .dsh-quota-watch-divider { margin: 0 3px; }
+  .dsh-quota-watch-chevron { margin-left: 0; }
+  .dsh-quota-watch-provider { max-width: none; font-size: 11.5px; }
+  .dsh-quota-watch-other-name { font-size: 11px; }
+  .dsh-quota-watch-other-word { margin-left: 4px; }
+  .dsh-quota-watch-other-value { font-size: 11.5px; }
+  .dsh-quota-watch[data-mode="balance"] .dsh-quota-watch-other-word { display: none; }
+}
+@container dsh-quota-watch (max-width: 400px) {
+  .dsh-quota-watch-coin,
+  .dsh-quota-watch-alert { display: none; }
+}
+@container dsh-quota-watch (max-width: 342px) {
+  .dsh-quota-watch-primary-compact .dsh-quota-watch-word { display: none; }
+  .dsh-quota-watch-primary-compact .dsh-quota-watch-metrics { margin-left: 4px; }
+  .dsh-quota-watch[data-mode="balance"] .dsh-quota-watch-other-word,
+  .dsh-quota-watch[data-mode="balance"] .dsh-quota-watch-strip > .dsh-quota-watch-word { display: none; }
+  .dsh-quota-watch-provider { max-width: 82px; font-size: 11px; }
+  .dsh-quota-watch-other-name { font-size: 10.5px; }
+  .dsh-quota-watch-other-word { margin-left: 3px; font-size: 10px; }
+  .dsh-quota-watch-other-value { font-size: 11px; }
+  .dsh-quota-watch-label { font-size: 11px; }
+  .dsh-quota-watch-value { font-size: 11.5px; }
+}
+@container dsh-quota-watch (max-width: 330px) {
+  .dsh-quota-watch-strip { padding: 0 2px; }
+  .dsh-quota-watch-divider { margin: 0 2px; }
+  .dsh-quota-watch-provider { font-size: 10.5px; }
+  .dsh-quota-watch-other-name { font-size: 10px; }
+  .dsh-quota-watch-other-word { margin-left: 2px; }
+  .dsh-quota-watch-other-value { font-size: 10.5px; }
+}
+@container dsh-quota-watch (max-width: 330px) {
+  .dsh-quota-watch[data-stale="true"] .dsh-quota-watch-stale-tag { margin-left: 0; padding: 0 2px; height: 16px; font-size: 9px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .dsh-quota-watch-strip,
@@ -593,6 +669,46 @@ window.__ModuleLoader__.load({
       })
     }
 
+    function summarizeOtherProvider(provider, now, tr) {
+      if (!provider || provider.active === false || HIDDEN_PROVIDER_IDS.has(provider.id)) return null
+      const kind = providerKind(provider)
+      if (kind === 'windows') {
+        const windowStates = buildWindowStates(provider, now, tr)
+        let worst = null
+        for (const state of windowStates) {
+          if (state.available && (!worst || state.remaining < worst.remaining)) worst = state
+        }
+        if (!worst) return null
+        return {
+          id: provider.id,
+          provider,
+          kind,
+          name: provider.name || provider.id,
+          windowStates,
+          worst,
+          stale: Boolean(provider.windowStale),
+          dataAt: provider.windowAt ?? null,
+        }
+      }
+      if (kind === 'balance') {
+        const groups = balanceGroups(provider.balance)
+        if (groups.length === 0) return null
+        const main = groups.find((group) => group.key === 'recharge') || null
+        return {
+          id: provider.id,
+          provider,
+          kind,
+          name: provider.name || provider.id,
+          groups,
+          main,
+          value: main ? main.value : null,
+          stale: Boolean(provider.balanceStale),
+          dataAt: provider.balanceAt ?? null,
+        }
+      }
+      return null
+    }
+
     function Chevron() {
       return h(
         'svg',
@@ -610,7 +726,16 @@ window.__ModuleLoader__.load({
       )
     }
 
-    function WindowStripItem({ state, tr }) {
+    function StaleTag({ tr }) {
+      return h(
+        'span',
+        { className: 'dsh-quota-watch-stale-tag' },
+        h('span', { className: 'dsh-quota-watch-stale-long' }, tr('staleTag')),
+        h('span', { className: 'dsh-quota-watch-stale-short' }, tr('staleTagShort')),
+      )
+    }
+
+    function WindowStripItem({ state, tr, showNote = false }) {
       if (!state.available) {
         return h(
           'span',
@@ -630,7 +755,7 @@ window.__ModuleLoader__.load({
           String(state.remaining),
           h('span', { className: 'dsh-quota-watch-unit' }, '%'),
         ),
-        state.tone === 'danger' ? h('span', { className: 'dsh-quota-watch-note' }, state.note) : null,
+        state.tone === 'danger' && showNote ? h('span', { className: 'dsh-quota-watch-note' }, state.note) : null,
       )
     }
 
@@ -669,6 +794,77 @@ window.__ModuleLoader__.load({
       )
     }
 
+    function OtherStripSummary({ item, tr }) {
+      if (item.kind === 'balance') {
+        return h(
+          'span',
+          { className: 'dsh-quota-watch-other is-balance' },
+          h('span', { className: 'dsh-quota-watch-other-name' }, item.name),
+          h('span', { className: 'dsh-quota-watch-word dsh-quota-watch-other-word' }, tr('balance')),
+          h('span', { className: 'dsh-quota-watch-other-value' }, item.value),
+        )
+      }
+      const worst = item.worst
+      return h(
+        'span',
+        {
+          className: `dsh-quota-watch-other${worst.tone === 'ok' ? '' : ` is-${worst.tone}`}`,
+          title: item.stale ? tr('stale') : undefined,
+        },
+        h('span', { className: 'dsh-quota-watch-other-name' }, item.name),
+        h('span', { className: 'dsh-quota-watch-word dsh-quota-watch-other-word' }, tr('tightest')),
+        h(
+          'span',
+          { className: 'dsh-quota-watch-other-metric' },
+          h('span', { className: 'dsh-quota-watch-label' }, tr(worst.def.shortKey)),
+          h(
+            'span',
+            { className: 'dsh-quota-watch-value' },
+            String(worst.remaining),
+            h('span', { className: 'dsh-quota-watch-unit' }, '%'),
+          ),
+        ),
+      )
+    }
+
+    function OtherPanelCard({ item, tr }) {
+      const badge = item.kind === 'balance' ? tr('accountBadge') : tr('planBadge')
+      const head = h(
+        'div',
+        { className: 'dsh-quota-watch-other-card-head' },
+        h('span', { className: 'dsh-quota-watch-other-card-name' }, item.name),
+        h('span', { className: 'dsh-quota-watch-provider-pill' }, badge),
+        item.stale ? h(StaleTag, { tr }) : null,
+      )
+      if (item.kind === 'balance') {
+        return h(
+          'div',
+          { className: 'dsh-quota-watch-other-card' },
+          head,
+          h(
+            'div',
+            { className: 'dsh-quota-watch-other-wallets' },
+            item.groups.map((group) => h(
+              'div',
+              { key: group.key, className: `dsh-quota-watch-other-wallet${group.key === 'bonus' ? ' is-bonus' : ''}` },
+              h('span', { className: 'dsh-quota-watch-other-wallet-label' }, tr(group.labelKey)),
+              h('span', { className: 'dsh-quota-watch-other-wallet-value' }, group.value),
+            )),
+          ),
+        )
+      }
+      return h(
+        'div',
+        { className: 'dsh-quota-watch-other-card' },
+        head,
+        h(
+          'div',
+          { className: 'dsh-quota-watch-other-windows' },
+          item.windowStates.map((state) => h(WindowPanelRow, { key: state.def.key, state, tr })),
+        ),
+      )
+    }
+
     function QuotaDock(props) {
       const dict = (props.locale && props.locale.dict) || DICT.zh
       const tr = (key, values) => formatText(dict[key] || DICT.zh[key] || key, values)
@@ -676,12 +872,13 @@ window.__ModuleLoader__.load({
       const modelStore = props.modelStore
       const feedState = useSyncExternalStore(feed.subscribe, feed.getSnapshot, feed.getSnapshot)
       const modelState = useSyncExternalStore(modelStore.subscribe, modelStore.getSnapshot, modelStore.getSnapshot)
-      const [open, setOpen] = useState(false)
+      const [open, setOpen] = useState(Boolean(props.initialOpen))
       const rootRef = useRef(null)
       const panelId = useId()
       const providerId = modelState.current ? modelState.current.provider : null
       const providers = feedState.data && Array.isArray(feedState.data.providers) ? feedState.data.providers : []
-      const provider = providerId ? providers.find((item) => item.id === providerId) || null : null
+      const visibleProviders = providers.filter((candidate) => candidate && !HIDDEN_PROVIDER_IDS.has(candidate.id))
+      const provider = providerId ? visibleProviders.find((item) => item.id === providerId) || null : null
       const kind = providerKind(provider)
 
       useEffect(() => {
@@ -718,32 +915,119 @@ window.__ModuleLoader__.load({
       const windowStates = kind === 'windows' ? buildWindowStates(provider, now, tr) : []
       const availableWindows = windowStates.filter((state) => state.available)
       const worst = availableWindows.length > 0 ? Math.min(...availableWindows.map((state) => state.remaining)) : 100
+      const compactWindow = kind === 'windows'
+        ? availableWindows.find((state) => state.remaining === worst) || availableWindows[0] || null
+        : null
       const rootTone = kind === 'windows' ? toneForRemaining(worst) : kind === 'error' ? 'warn' : 'ok'
       const groups = kind === 'balance' ? balanceGroups(provider.balance) : []
-      const primaryBalance = groups.length > 0 ? groups[0].value : ''
-      const stale = Boolean(feedState.error) || Boolean(provider.windowStale) || Boolean(provider.balanceStale)
+      const primaryGroup = kind === 'balance'
+        ? groups.find((group) => group.key === 'recharge') || groups.find((group) => group.key === 'bonus') || null
+        : null
+      const primaryBalance = primaryGroup ? primaryGroup.value : ''
+      const primaryBalanceLabelKey = primaryGroup && primaryGroup.key === 'bonus' ? 'bonusBalance' : 'balance'
+      const others = visibleProviders
+        .filter((candidate) => candidate && candidate.id !== provider.id)
+        .map((candidate) => summarizeOtherProvider(candidate, now, tr))
+        .filter(Boolean)
+      const stripOthers = others.filter((item) => item.kind !== 'balance' || item.value)
+      const totalProviders = others.length + 1
+      const currentStale = Boolean(feedState.error) || Boolean(provider.windowStale) || Boolean(provider.balanceStale)
+      const stale = currentStale || others.some((item) => item.stale)
       const lang = dict._lang === 'en' ? 'en' : 'zh'
       const sep = lang === 'en' ? ', ' : '，'
+      const clauseSep = lang === 'en' ? '; ' : '；'
       const dataAt = kind === 'windows' ? provider.windowAt : kind === 'balance' ? provider.balanceAt : null
       const dataClock = formatClock(dataAt || feedState.receivedAt, lang)
+      const staleTimes = []
+      if (currentStale) staleTimes.push(dataAt)
+      for (const item of others) {
+        if (item.stale) staleTimes.push(item.dataAt)
+      }
+      const knownStaleTimes = staleTimes.filter((value) => typeof value === 'number' && Number.isFinite(value))
+      const staleClock = formatClock(
+        knownStaleTimes.length > 0 ? Math.min(...knownStaleTimes) : feedState.receivedAt,
+        lang,
+      )
 
       let ariaText = provider.name || provider.id
       if (kind === 'windows') {
         ariaText += ` ${tr('remaining')} ${windowStates
           .map((state) => state.available
-            ? `${tr(state.def.shortKey)} ${state.remaining}%`
+            ? `${tr(state.def.shortKey)} ${state.remaining}%${state.remaining === 0 ? ` ${tr('exhausted')}` : ''}`
             : `${tr(state.def.shortKey)} ${tr('noWindowData')}`)
           .join(sep)}`
       } else if (kind === 'balance') {
-        ariaText += ` ${tr('balance')} ${primaryBalance}`
+        ariaText += ` ${tr(primaryBalanceLabelKey)} ${primaryBalance}`
       } else {
         ariaText += ` ${tr('unavailable')}`
+      }
+      for (const item of stripOthers) {
+        ariaText += item.kind === 'balance'
+          ? `${clauseSep}${item.name} ${tr('balance')} ${item.value}`
+          : `${clauseSep}${item.name} ${tr('tightest')} ${tr(item.worst.def.shortKey)} ${item.worst.remaining}%`
       }
       if (stale) ariaText += ` · ${tr('stale')}`
       ariaText += ` · ${tr(open ? 'collapseHint' : 'expandHint')}`
 
       const onToggle = () => setOpen((value) => !value)
 
+      const primaryNodes = kind === 'windows'
+        ? [
+            h(
+              'span',
+              { key: 'full', className: 'dsh-quota-watch-primary-full' },
+              h('span', { className: 'dsh-quota-watch-word' }, tr('remaining')),
+              h('span', { className: 'dsh-quota-watch-divider' }),
+              h(
+                'span',
+                { className: 'dsh-quota-watch-metrics' },
+                windowStates.map((state) => h(WindowStripItem, {
+                  key: state.def.key,
+                  state,
+                  tr,
+                  showNote: state === compactWindow,
+                })),
+              ),
+            ),
+            h(
+              'span',
+              { key: 'compact', className: 'dsh-quota-watch-primary-compact' },
+              h('span', { className: 'dsh-quota-watch-word' }, tr('tightest')),
+              compactWindow
+                ? h(
+                    'span',
+                    { className: 'dsh-quota-watch-metrics' },
+                    h(WindowStripItem, { state: compactWindow, tr }),
+                  )
+                : null,
+            ),
+          ]
+        : kind === 'balance'
+          ? [
+              h('span', { key: 'word', className: 'dsh-quota-watch-word' }, tr(primaryBalanceLabelKey)),
+              h('span', { key: 'divider', className: 'dsh-quota-watch-divider' }),
+              h(
+                'span',
+                { key: 'metrics', className: 'dsh-quota-watch-metrics' },
+                h('span', { className: 'dsh-quota-watch-value' }, primaryBalance),
+              ),
+            ]
+          : [h('span', { key: 'word', className: 'dsh-quota-watch-word' }, tr('unavailable'))]
+      const otherNodes = stripOthers.length > 0
+        ? [
+            h('span', { key: 'other-divider', className: 'dsh-quota-watch-divider' }),
+            h(
+              'span',
+              { key: 'others', className: 'dsh-quota-watch-other-stack' },
+              stripOthers.map((item, index) => h(
+                Fragment,
+                { key: item.id },
+                index > 0 ? h('span', { className: 'dsh-quota-watch-other-sep', 'aria-hidden': 'true' }, '·') : null,
+                h(OtherStripSummary, { item, tr }),
+              )),
+            ),
+          ]
+        : []
       const strip = h(
         'button',
         {
@@ -765,34 +1049,19 @@ window.__ModuleLoader__.load({
             ? h('span', { className: 'dsh-quota-watch-coin', 'aria-hidden': 'true' }, primaryBalance.slice(0, 1) || '¥')
             : h('span', { className: 'dsh-quota-watch-alert', 'aria-hidden': 'true' }, '!'),
         h('span', { className: 'dsh-quota-watch-provider' }, provider.name || provider.id),
-        h('span', { className: 'dsh-quota-watch-word' }, kind === 'windows' ? tr('remaining') : kind === 'balance' ? tr('balance') : tr('unavailable')),
-        kind === 'balance' ? h('span', { className: 'dsh-quota-watch-divider' }) : null,
-        kind === 'balance'
-          ? h(
-              'span',
-              { className: 'dsh-quota-watch-metrics' },
-              h('span', { className: 'dsh-quota-watch-value' }, primaryBalance),
-            )
-          : null,
-        kind === 'windows'
-          ? [
-              h('span', { key: 'divider', className: 'dsh-quota-watch-divider' }),
-              h(
-                'span',
-                { key: 'metrics', className: 'dsh-quota-watch-metrics' },
-                windowStates.map((state) => h(WindowStripItem, { key: state.def.key, state, tr })),
-              ),
-            ]
-          : null,
-        stale && kind !== 'error'
-          ? h('span', { className: 'dsh-quota-watch-stale-tag' }, tr('staleTag'))
+        ...primaryNodes,
+        ...otherNodes,
+        stale && (kind !== 'error' || others.length > 0)
+          ? h(StaleTag, { key: 'stale-tag', tr })
           : null,
         h(Chevron),
       )
 
       let panel = null
       if (open) {
-        const title = kind === 'windows' ? tr('quotaRemainingTitle') : kind === 'balance' ? tr('balance') : tr('unavailable')
+        const title = totalProviders > 1
+          ? tr('quotaOverviewTitle')
+          : kind === 'windows' ? tr('quotaRemainingTitle') : kind === 'balance' ? tr(primaryBalanceLabelKey) : tr('unavailable')
         const subtitle = kind === 'windows' ? tr('currentModelPlan') : kind === 'balance' ? tr('currentModelAccount') : null
         panel = h(
           'div',
@@ -800,13 +1069,20 @@ window.__ModuleLoader__.load({
           h(
             'div',
             { className: 'dsh-quota-watch-panel-head' },
-            h('div', { className: 'dsh-quota-watch-panel-title' }, title),
             h(
               'div',
-              { className: 'dsh-quota-watch-panel-sub' },
-              h('span', { className: 'dsh-quota-watch-provider-pill' }, provider.name || provider.id),
-              subtitle ? h('span', null, subtitle) : null,
+              { className: 'dsh-quota-watch-panel-heading' },
+              h('div', { className: 'dsh-quota-watch-panel-title' }, title),
+              h(
+                'div',
+                { className: 'dsh-quota-watch-panel-sub' },
+                h('span', { className: 'dsh-quota-watch-provider-pill' }, provider.name || provider.id),
+                subtitle ? h('span', null, subtitle) : null,
+              ),
             ),
+            totalProviders > 1
+              ? h('span', { className: 'dsh-quota-watch-panel-count' }, tr('sourceCount', { n: totalProviders }))
+              : null,
           ),
           kind === 'windows'
             ? h(
@@ -826,6 +1102,14 @@ window.__ModuleLoader__.load({
                   )),
                 )
               : h('div', { className: 'dsh-quota-watch-panel-error' }, provider.windowsError || tr('refreshFailed')),
+          others.length > 0
+            ? h(
+                'div',
+                { className: 'dsh-quota-watch-panel-others' },
+                h('div', { className: 'dsh-quota-watch-others-title' }, tr('otherQuotas')),
+                others.map((item) => h(OtherPanelCard, { key: item.id, item, tr })),
+              )
+            : null,
           h(
             'div',
             { className: `dsh-quota-watch-panel-foot${stale || kind === 'error' ? ' is-stale' : ''}` },
@@ -834,8 +1118,8 @@ window.__ModuleLoader__.load({
               { className: 'dsh-quota-watch-source' },
               h('span', { className: 'dsh-quota-watch-dot', 'aria-hidden': 'true' }),
               stale
-                ? dataClock !== '—'
-                  ? tr('staleAt', { time: dataClock })
+                ? staleClock !== '—'
+                  ? tr('staleAt', { time: staleClock })
                   : tr('stale')
                 : kind === 'error'
                   ? tr('refreshFailed')
@@ -880,6 +1164,7 @@ window.__ModuleLoader__.load({
       hasWindowData,
       balanceGroups,
       providerKind,
+      summarizeOtherProvider,
       mergeProviderPayload,
       createQuotaFeed,
     }
