@@ -317,6 +317,89 @@ function makeEventSourceClass() {
   off()
 }
 
+{
+  let fetches = 0
+  const feed = t.createQuotaFeed({
+    intervalMs: 600000,
+    fetchTimeoutMs: 20,
+    fetchImpl: (url, init) => {
+      fetches += 1
+      if (fetches === 1) {
+        return new Promise((resolve, reject) => {
+          init.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+        })
+      }
+      return Promise.resolve(response({ providers: [] }))
+    },
+  })
+  const off = feed.subscribe(() => {})
+  await wait(0)
+  assert.equal(fetches, 1)
+  await wait(50)
+  assert.equal(feed.getSnapshot().status, 'error', 'a hung fetch should time out instead of freezing the feed')
+  assert.equal(feed.getSnapshot().error, 'Request timed out')
+  await feed.refresh()
+  assert.equal(fetches, 2, 'the next refresh works after the timeout')
+  assert.equal(feed.getSnapshot().status, 'ok')
+  feed.dispose()
+  off()
+}
+
+{
+  const doc = makeVisibilityDocument()
+  const { FakeEventSource, sources } = makeEventSourceClass()
+  let nowValue = 1000000
+  let fetches = 0
+  const urls = []
+  const feed = t.createQuotaFeed({
+    intervalMs: 600000,
+    signalCoalesceMs: 1,
+    signalRetryMs: 25,
+    document: doc,
+    EventSource: FakeEventSource,
+    now: () => nowValue,
+    fetchImpl: async (url) => {
+      fetches += 1
+      urls.push(url)
+      return response({ providers: [] })
+    },
+  })
+  const off = feed.subscribe(() => {})
+  await wait(0)
+  sources[0].onerror()
+  doc.visibilityState = 'hidden'
+  doc.emit()
+  await wait(40)
+  assert.equal(sources.length, 1, 'hiding clears the pending reconnect timer')
+  nowValue += 300000
+  doc.visibilityState = 'visible'
+  doc.emit()
+  assert.equal(sources.length, 2)
+  await wait(0)
+  assert.equal(fetches, 2, 'stale visible data refreshes exactly once after an earlier stream error')
+  assert.equal(urls[1], '/quota-board/data.json')
+  sources[1].onopen()
+  await wait(0)
+  assert.equal(fetches, 2, 'the hidden-period stream error must not cause an extra catch-up fresh')
+  feed.dispose()
+  off()
+}
+
+{
+  assert.equal(t.providerKind({
+    id: 'deepseek-account',
+    name: 'DeepSeek 官方',
+    balance: null,
+    balanceError: '未登录',
+  }), 'error')
+  assert.equal(t.providerKind({
+    id: 'deepseek-account',
+    name: 'DeepSeek 官方',
+    balance: { wallets: [{ currency: 'CNY', balance: '1' }], bonusWallets: [] },
+    balanceError: '刷新失败',
+  }), 'balance')
+}
+
 const { __test: hostTest } = await import('../index.js')
 {
   const existing = { calls: 3 }
@@ -344,6 +427,7 @@ const { __test: hostTest } = await import('../index.js')
 {
   assert.equal(t.refreshIntervalMs, 1800000)
   assert.equal(t.staleAfterMs, 300000)
+  assert.equal(t.requestTimeoutMs, 15000)
   assert.equal(t.shouldRefreshOnDemand(1000, 1000 + 299999), false)
   assert.equal(t.shouldRefreshOnDemand(1000, 1000 + 300000), true)
   assert.equal(t.shouldRefreshOnDemand(0, 1), true)
@@ -926,6 +1010,9 @@ const { __test: hostTest } = await import('../index.js')
   assert.equal(hostTest.freshSinceOf({ url: '/quota-board/data.json?fresh=1&since=1766000000000' }), 1766000000000)
   assert.equal(hostTest.freshSinceOf({ url: '/quota-board/data.json?fresh=1&since=nope' }), null)
   assert.equal(hostTest.freshSinceOf(null), null)
+  assert.equal(await hostTest.withTimeout(Promise.resolve(7), 100, 'slow'), 7)
+  await assert.rejects(hostTest.withTimeout(new Promise(() => {}), 20, 'slow'), /slow/)
+  assert.throws(() => hostTest.activeQuotaProviders(() => { throw new Error('providers unavailable') }), /providers unavailable/)
 }
 
 console.log('quota-watch tests: PASS')

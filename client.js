@@ -13,6 +13,7 @@ window.__ModuleLoader__.load({
     const STALE_REFRESH_MS = 5 * 60 * 1000
     const SIGNAL_COALESCE_MS = 1000
     const SIGNAL_RETRY_MS = 30 * 1000
+    const FETCH_TIMEOUT_MS = 15 * 1000
     const LEGACY_PANEL_ID = 'view-4a857444-quota-board'
     const WINDOWS = [
       { key: 'fiveHour', shortKey: 'fiveHourShort', labelKey: 'fiveHourLabel' },
@@ -213,6 +214,7 @@ window.__ModuleLoader__.load({
       if (hasWindowData(provider.windows)) return 'windows'
       if (balanceGroups(provider.balance).length > 0) return 'balance'
       if (typeof provider.windowsError === 'string' && provider.windowsError.length > 0) return 'error'
+      if (typeof provider.balanceError === 'string' && provider.balanceError.length > 0) return 'error'
       return null
     }
 
@@ -254,6 +256,7 @@ window.__ModuleLoader__.load({
       const staleAfterMs = opts.staleAfterMs || STALE_REFRESH_MS
       const signalCoalesceMs = opts.signalCoalesceMs ?? SIGNAL_COALESCE_MS
       const signalRetryMs = opts.signalRetryMs ?? SIGNAL_RETRY_MS
+      const fetchTimeoutMs = opts.fetchTimeoutMs ?? FETCH_TIMEOUT_MS
       const doc = opts.document || (typeof document !== 'undefined' ? document : null)
       const EventSourceImpl = opts.EventSource !== undefined
         ? opts.EventSource
@@ -264,6 +267,7 @@ window.__ModuleLoader__.load({
       let visibleListener = null
       let inFlight = null
       let inFlightController = null
+      let inFlightTimeout = null
       let queuedFresh = null
       let started = false
       let signalSource = null
@@ -289,6 +293,13 @@ window.__ModuleLoader__.load({
           return inFlight
         }
         const controller = typeof AbortController !== 'undefined' ? new AbortController() : null
+        let timedOut = false
+        const timeoutId = controller && fetchTimeoutMs > 0
+          ? setTimeout(() => {
+            timedOut = true
+            try { controller.abort() } catch (_error) {}
+          }, fetchTimeoutMs)
+          : null
         const current = (async () => {
           try {
             const suffix = since === null ? '?fresh=1' : `?fresh=1&since=${encodeURIComponent(Math.floor(since))}`
@@ -312,17 +323,20 @@ window.__ModuleLoader__.load({
               receivedAt,
             })
           } catch (error) {
-            if (controller && controller.signal.aborted) return snapshot
+            if (controller && controller.signal.aborted && !timedOut) return snapshot
             publish({
               status: snapshot.data ? 'stale' : 'error',
-              error: (error && error.message) || String(error),
+              error: timedOut ? 'Request timed out' : (error && error.message) || String(error),
             })
           }
           return snapshot
         })()
         inFlight = current
         inFlightController = controller
+        inFlightTimeout = timeoutId
         const finish = () => {
+          if (timeoutId !== null) clearTimeout(timeoutId)
+          if (inFlightTimeout === timeoutId) inFlightTimeout = null
           if (inFlight !== current) return
           inFlight = null
           inFlightController = null
@@ -357,6 +371,8 @@ window.__ModuleLoader__.load({
 
       function abortInFlight() {
         if (!inFlight) return
+        if (inFlightTimeout !== null) clearTimeout(inFlightTimeout)
+        inFlightTimeout = null
         const controller = inFlightController
         inFlight = null
         inFlightController = null
@@ -369,6 +385,7 @@ window.__ModuleLoader__.load({
         if (signalTimer !== null) clearTimeout(signalTimer)
         signalTimer = null
         signalSince = null
+        signalNeedsCatchup = false
         if (signalRetryTimer !== null) clearTimeout(signalRetryTimer)
         signalRetryTimer = null
         if (signalSource) {
@@ -435,6 +452,15 @@ window.__ModuleLoader__.load({
         }
       }
 
+      function resumeVisible() {
+        armTimer()
+        const needsData = dataNeedsRefresh()
+        const catchup = needsData && signalNeedsCatchup
+        if (catchup) signalNeedsCatchup = false
+        connectSignal()
+        if (needsData) void refresh(catchup ? { fresh: true } : undefined)
+      }
+
       function start() {
         if (started) return
         started = true
@@ -442,9 +468,7 @@ window.__ModuleLoader__.load({
           visibleListener = () => {
             if (!started) return
             if (isVisible()) {
-              armTimer()
-              connectSignal()
-              if (dataNeedsRefresh()) void refresh()
+              resumeVisible()
             } else {
               disarmTimer()
               queuedFresh = null
@@ -454,11 +478,7 @@ window.__ModuleLoader__.load({
           }
           doc.addEventListener('visibilitychange', visibleListener)
         }
-        if (isVisible()) {
-          armTimer()
-          connectSignal()
-          if (dataNeedsRefresh()) void refresh()
-        }
+        if (isVisible()) resumeVisible()
       }
 
       function stop() {
@@ -1276,7 +1296,7 @@ window.__ModuleLoader__.load({
                     h('span', { className: 'dsh-quota-watch-balance-value' }, group.value),
                   )),
                 )
-              : h('div', { className: 'dsh-quota-watch-panel-error' }, provider.windowsError || tr('refreshFailed')),
+              : h('div', { className: 'dsh-quota-watch-panel-error' }, provider.windowsError || provider.balanceError || tr('refreshFailed')),
           others.length > 0
             ? h(
                 'div',
@@ -1330,6 +1350,7 @@ window.__ModuleLoader__.load({
       DICT,
       refreshIntervalMs: REFRESH_MS,
       staleAfterMs: STALE_REFRESH_MS,
+      requestTimeoutMs: FETCH_TIMEOUT_MS,
       shouldRefreshOnDemand,
       signalEvent: SIGNAL_EVENT,
       formatText,

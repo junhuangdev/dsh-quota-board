@@ -382,6 +382,14 @@ function createDeferred() {
   return { promise, resolve, reject }
 }
 
+function withTimeout(promise, ms, message) {
+  let timer
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), ms)
+  })
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer))
+}
+
 function startRemoteLoad(state, cache, inFlight, key, startedAt, load) {
   const running = { startedAt, promise: null }
   running.promise = (async () => {
@@ -469,7 +477,7 @@ async function deepseekBalance(now, fresh = false, since = now) {
     let value
     try {
       if (!accountService) throw new Error('账号服务不可用')
-      const result = await accountService.getBalance({ locale: 'zh-CN' })
+      const result = await withTimeout(accountService.getBalance({ locale: 'zh-CN' }), REMOTE_TIMEOUT, '余额查询超时')
       if (!result) value = { error: '未登录', balance: null }
       else if (result.status !== 'ready') value = { error: '余额查询失败', balance: null }
       else value = {
@@ -598,13 +606,10 @@ function selectQuotaProviders(providers) {
   return out
 }
 
-function activeQuotaProviders() {
-  if (!llmService) return []
-  try {
-    return selectQuotaProviders(llmService.listProviders())
-  } catch {
-    return []
-  }
+function activeQuotaProviders(listProviders) {
+  const list = listProviders || (llmService && llmService.listProviders.bind(llmService))
+  if (!list) throw new Error('LLM service unavailable')
+  return selectQuotaProviders(list())
 }
 
 /**
@@ -739,7 +744,6 @@ async function respond(request) {
     headers: {
       'content-type': 'application/json; charset=utf-8',
       'cache-control': 'no-store',
-      'access-control-allow-origin': '*',
     },
   })
 }
@@ -752,6 +756,8 @@ export const __test = {
   createSignalHub,
   isFreshRequest,
   freshSinceOf,
+  withTimeout,
+  activeQuotaProviders,
   signalEvent: SIGNAL_EVENT,
 }
 

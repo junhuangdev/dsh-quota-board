@@ -30,7 +30,7 @@
 
 ## 行为
 
-- 复合刷新，一个页面共用一个数据 feed：页面挂载时拉 `/quota-board/data.json`，页面可见时每 **30 分钟**兜底一次；隐藏时停表、关闭 `/quota-board/events` 信号连接并 abort 在途请求，不再请求。重新可见时，只有上次成功已超过 5 分钟才补刷，再恢复计时；点开总览同理。Host 监听所有会话的 durable `turn/end`（成功/失败/中断都算），经 SSE 通知页面；客户端用 1 秒窗口合并短时爆发，同一窗口多个结束事件只刷一次，不按 step/tool 刷。事件触发的请求带 `?fresh=1&since=<事件时间>` 绕过 Host 60 秒缓存；普通请求仍可用缓存。Host 对同一 provider 同时只做一次上游 load，同一事件时间（多个页面）共享结果，旧请求在途时事件只排一次 follow-up fresh，新事件晚于在途 fresh 开始时也会再排一次；强制刷新全局至少间隔 1 秒。SSE 断开后以 30 秒延迟重连，重连成功补一次 fresh；多实例共享、in-flight 不叠请求。
+- 复合刷新，一个页面共用一个数据 feed：页面挂载时拉 `/quota-board/data.json`，页面可见时每 **30 分钟**兜底一次；隐藏时停表、关闭 `/quota-board/events` 信号连接并 abort 在途请求，不再请求。重新可见时，只有上次成功已超过 5 分钟才补刷，再恢复计时；点开总览同理。Host 监听所有会话的 durable `turn/end`（成功/失败/中断都算），经 SSE 通知页面；客户端用 1 秒窗口合并短时爆发，同一窗口多个结束事件只刷一次，不按 step/tool 刷。事件触发的请求带 `?fresh=1&since=<事件时间>` 绕过 Host 60 秒缓存；普通请求仍可用缓存。Host 对同一 provider 同时只做一次上游 load，同一事件时间（多个页面）共享结果，旧请求在途时事件只排一次 follow-up fresh，新事件晚于在途 fresh 开始时也会再排一次；同一 provider 的强制刷新至少间隔 1 秒（不同来源可并行）。SSE 断开后以 30 秒延迟重连，重连成功补一次 fresh；多实例共享、in-flight 不叠请求。客户端单次请求 15 秒看门狗中止；Host 的 OpenCode 请求与 DeepSeek 余额各有 6 秒超时。
 - 当前模型的服务商变了，第一段跟着换；其他来源的摘要仍在。Host 的 provider 顺序用于其他家，不按余额大小重排。
 - 单个窗口缺失时显示 `—`；不拿其它窗口或本机数据替代。缺重置时间时写「重置时间未知」；读屏不会悄悄省略缺窗口的那一项。
 - 取数或服务商接口失败时，保留上一次成功结果：收起条显示「上次结果」并写进 aria-label（紧凑时缩成「上次」，完整文字仍在 aria-label），展开层写「刷新失败，显示 HH:mm 的结果」/「额度刷新失败」，不显示假的 0%。当前家报错但其他家还有旧数据时也显示该标签。窗口、余额分别记上次成功时间 `windowAt` / `balanceAt`；任一展示来源 stale 时整条标 stale。
@@ -44,4 +44,4 @@
 - 数据边界/换算/降级测试：`node test/quota-watch.test.mjs`
 - SSR 文案与分支覆盖：`node docs/specs/assets/DSH-QUOTA/evidence/A4/render-smoke.mjs`
 - 真实组件布局测量（Chrome，1600–320px）：`node docs/specs/assets/DSH-QUOTA/evidence/A8/layout-smoke.mjs`
-- 版本：`0.4.0`
+- 版本：`0.4.1`
