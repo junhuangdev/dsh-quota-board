@@ -17,6 +17,7 @@ const sandbox = {
   clearTimeout,
   setInterval,
   clearInterval,
+  AbortController,
   Date,
   Intl,
 }
@@ -197,6 +198,48 @@ const response = (payload, status = 200) => ({
   async json() { return payload },
 })
 
+function makeVisibilityDocument() {
+  const listeners = new Set()
+  return {
+    visibilityState: 'visible',
+    addEventListener(type, listener) {
+      if (type === 'visibilitychange') listeners.add(listener)
+    },
+    removeEventListener(type, listener) {
+      if (type === 'visibilitychange') listeners.delete(listener)
+    },
+    emit() {
+      for (const listener of [...listeners]) listener()
+    },
+    listenerCount: () => listeners.size,
+  }
+}
+
+function makeEventSourceClass() {
+  const sources = []
+  class FakeEventSource {
+    constructor(url) {
+      this.url = url
+      this.closed = false
+      this.onerror = null
+      this.listeners = new Map()
+      sources.push(this)
+    }
+    addEventListener(type, listener) {
+      if (!this.listeners.has(type)) this.listeners.set(type, new Set())
+      this.listeners.get(type).add(listener)
+    }
+    emit(type, payload) {
+      const data = payload === undefined ? undefined : JSON.stringify(payload)
+      for (const listener of [...(this.listeners.get(type) || [])]) listener({ type, data })
+    }
+    close() {
+      this.closed = true
+    }
+  }
+  return { FakeEventSource, sources }
+}
+
 {
   let nowValue = 1000
   let calls = 0
@@ -274,8 +317,8 @@ const response = (payload, status = 200) => ({
   off()
 }
 
+const { __test: hostTest } = await import('../index.js')
 {
-  const { __test: hostTest } = await import('../index.js')
   const existing = { calls: 3 }
   const merged = new Map([['opencode-go', existing]])
   hostTest.seedActiveProviders(merged, [
@@ -299,28 +342,23 @@ const response = (payload, status = 200) => ({
 }
 
 {
-  assert.equal(t.refreshIntervalMs, 300000)
-  assert.equal(t.shouldRefreshOnOpen(1000, 1000 + 299999), false)
-  assert.equal(t.shouldRefreshOnOpen(1000, 1000 + 300000), true)
-  assert.equal(t.shouldRefreshOnOpen(0, 1), true)
+  assert.equal(t.refreshIntervalMs, 1800000)
+  assert.equal(t.staleAfterMs, 300000)
+  assert.equal(t.shouldRefreshOnDemand(1000, 1000 + 299999), false)
+  assert.equal(t.shouldRefreshOnDemand(1000, 1000 + 300000), true)
+  assert.equal(t.shouldRefreshOnDemand(0, 1), true)
+  assert.equal(t.signalEvent, 'quota-changed')
+}
 
-  const listeners = new Set()
-  const doc = {
-    visibilityState: 'visible',
-    addEventListener(type, listener) {
-      if (type === 'visibilitychange') listeners.add(listener)
-    },
-    removeEventListener(type, listener) {
-      if (type === 'visibilitychange') listeners.delete(listener)
-    },
-    emit() {
-      for (const listener of [...listeners]) listener()
-    },
-  }
+{
+  let nowValue = 1_000_000
+  const doc = makeVisibilityDocument()
   let calls = 0
   const feed = t.createQuotaFeed({
     intervalMs: 40,
+    staleAfterMs: 300000,
     document: doc,
+    now: () => nowValue,
     fetchImpl: async () => {
       calls += 1
       return response({ providers: [] })
@@ -337,17 +375,147 @@ const response = (payload, status = 200) => ({
   await wait(110)
   assert.equal(calls, hiddenAt, 'hidden document should stop polling')
 
+  nowValue += 300000
   doc.visibilityState = 'visible'
   doc.emit()
   await wait(0)
-  assert.equal(calls, hiddenAt + 1, 'visible again should refresh immediately')
+  assert.equal(calls, hiddenAt + 1, 'visible with stale data should refresh once')
   await wait(90)
   assert.ok(calls >= hiddenAt + 2, 'visible again should restart polling')
   feed.dispose()
-  assert.equal(listeners.size, 0)
+  assert.equal(doc.listenerCount(), 0)
   const stoppedAt = calls
   await wait(80)
   assert.equal(calls, stoppedAt, 'dispose should stop polling after resume')
+  off()
+}
+
+{
+  let nowValue = 1_000_000
+  let calls = 0
+  const doc = makeVisibilityDocument()
+  const feed = t.createQuotaFeed({
+    intervalMs: 600000,
+    document: doc,
+    now: () => nowValue,
+    fetchImpl: async () => {
+      calls += 1
+      return response({ providers: [] })
+    },
+  })
+  const off = feed.subscribe(() => {})
+  await wait(0)
+  assert.equal(calls, 1)
+
+  doc.visibilityState = 'hidden'
+  doc.emit()
+  nowValue += 299999
+  doc.visibilityState = 'visible'
+  doc.emit()
+  await wait(0)
+  assert.equal(calls, 1, 'returning to visible without stale data must not refresh')
+
+  doc.visibilityState = 'hidden'
+  doc.emit()
+  nowValue += 1
+  doc.visibilityState = 'visible'
+  doc.emit()
+  await wait(0)
+  assert.equal(calls, 2, 'returning to visible at exactly five minutes refreshes once')
+  feed.dispose()
+  assert.equal(doc.listenerCount(), 0)
+  off()
+}
+
+{
+  let calls = 0
+  const urls = []
+  const doc = makeVisibilityDocument()
+  const { FakeEventSource, sources } = makeEventSourceClass()
+  const feed = t.createQuotaFeed({
+    intervalMs: 600000,
+    signalCoalesceMs: 20,
+    signalRetryMs: 25,
+    document: doc,
+    EventSource: FakeEventSource,
+    fetchImpl: async (url) => {
+      calls += 1
+      urls.push(url)
+      return response({ providers: [] })
+    },
+  })
+  const off = feed.subscribe(() => {})
+  await wait(0)
+  assert.equal(calls, 1)
+  assert.equal(sources.length, 1)
+  assert.equal(sources[0].url, '/quota-board/events')
+  sources[0].onopen()
+  await wait(0)
+  assert.equal(calls, 1, 'initial SSE open should not duplicate the startup fetch')
+
+  for (let i = 0; i < 50; i += 1) sources[0].emit(t.signalEvent, { at: 4242 })
+  assert.equal(calls, 1, 'signals stay inside the one-second window')
+  await wait(35)
+  assert.equal(calls, 2, 'fifty signals in one window should produce one refresh')
+  assert.equal(urls[1], '/quota-board/data.json?fresh=1&since=4242')
+
+  sources[0].emit(t.signalEvent, { at: 5000 })
+  doc.visibilityState = 'hidden'
+  doc.emit()
+  assert.equal(sources[0].closed, true, 'hidden should close the signal stream')
+  const hiddenAt = calls
+  await wait(40)
+  assert.equal(calls, hiddenAt, 'hidden must discard pending signals and refresh nothing')
+
+  doc.visibilityState = 'visible'
+  doc.emit()
+  assert.equal(sources.length, 2, 'visible should reconnect the signal stream')
+  await wait(0)
+  assert.equal(calls, hiddenAt, 'fresh visible data should not refetch immediately')
+
+  sources[1].onerror()
+  assert.equal(sources[1].closed, true)
+  await wait(35)
+  assert.equal(sources.length, 3, 'stream error should reconnect after the retry delay')
+  assert.equal(calls, hiddenAt)
+  sources[2].onopen()
+  await wait(0)
+  assert.equal(calls, hiddenAt + 1, 'a successful reconnect should catch up with one fresh refresh')
+  assert.equal(urls.at(-1), '/quota-board/data.json?fresh=1', 'reconnect catch-up omits since so Host uses its own clock')
+  feed.dispose()
+  assert.equal(sources[2].closed, true)
+  assert.equal(doc.listenerCount(), 0)
+  off()
+}
+
+{
+  const doc = makeVisibilityDocument()
+  const { FakeEventSource, sources } = makeEventSourceClass()
+  let release
+  const gate = new Promise((resolve) => { release = resolve })
+  const urls = []
+  const feed = t.createQuotaFeed({
+    intervalMs: 600000,
+    signalCoalesceMs: 1,
+    document: doc,
+    EventSource: FakeEventSource,
+    fetchImpl: async (url) => {
+      urls.push(url)
+      if (urls.length === 1) await gate
+      return response({ providers: [] })
+    },
+  })
+  const off = feed.subscribe(() => {})
+  await wait(0)
+  assert.equal(urls.length, 1)
+  sources[0].emit(t.signalEvent, { at: 9000 })
+  await wait(10)
+  assert.equal(urls.length, 1, 'fresh request during an ordinary in-flight must queue, not overlap')
+  release()
+  await wait(10)
+  assert.equal(urls.length, 2)
+  assert.equal(urls[1], '/quota-board/data.json?fresh=1&since=9000')
+  feed.dispose()
   off()
 }
 
@@ -371,6 +539,393 @@ const response = (payload, status = 200) => ({
   await first
   assert.equal(calls, 1)
   feed.dispose()
+}
+
+{
+  let calls = 0
+  const feed = t.createQuotaFeed({
+    intervalMs: 600000,
+    fetchImpl: () => {
+      calls += 1
+      if (calls === 1) throw new Error('synchronous transport failure')
+      return Promise.resolve(response({ providers: [] }))
+    },
+  })
+  await feed.refresh()
+  assert.equal(feed.getSnapshot().status, 'error')
+  assert.match(feed.getSnapshot().error, /synchronous transport failure/)
+  await feed.refresh()
+  assert.equal(calls, 2)
+  assert.equal(feed.getSnapshot().status, 'ok')
+  feed.dispose()
+}
+
+{
+  const doc = makeVisibilityDocument()
+  const { FakeEventSource, sources } = makeEventSourceClass()
+  let fetches = 0
+  let release
+  const gate = new Promise((resolve) => { release = resolve })
+  const urls = []
+  const feed = t.createQuotaFeed({
+    intervalMs: 600000,
+    signalCoalesceMs: 1,
+    document: doc,
+    EventSource: FakeEventSource,
+    fetchImpl: async (url) => {
+      fetches += 1
+      urls.push(url)
+      if (fetches === 2) await gate
+      return response({ providers: [] })
+    },
+  })
+  const off = feed.subscribe(() => {})
+  await wait(0)
+  assert.equal(fetches, 1)
+  sources[0].emit(t.signalEvent, { at: 111 })
+  await wait(10)
+  assert.equal(fetches, 2, 'the first fresh request is now in flight')
+  sources[0].emit(t.signalEvent, { at: 222 })
+  await wait(10)
+  assert.equal(fetches, 2, 'a newer event during fresh in flight waits instead of overlapping')
+  release()
+  await wait(10)
+  assert.equal(fetches, 3, 'the newer event gets one queued follow-up after the first fresh')
+  assert.equal(urls[2], '/quota-board/data.json?fresh=1&since=222')
+  feed.dispose()
+  assert.equal(sources[0].closed, true)
+  off()
+}
+
+{
+  const doc = makeVisibilityDocument()
+  const { FakeEventSource, sources } = makeEventSourceClass()
+  let fetches = 0
+  const urls = []
+  const feed = t.createQuotaFeed({
+    intervalMs: 600000,
+    signalCoalesceMs: 1,
+    document: doc,
+    EventSource: FakeEventSource,
+    fetchImpl: async (url) => {
+      fetches += 1
+      urls.push(url)
+      if (fetches === 2) await new Promise(() => {})
+      return response({ providers: [] })
+    },
+  })
+  const keep = feed.subscribe(() => {})
+  const offA = feed.subscribe(() => {})
+  await wait(0)
+  sources[0].emit(t.signalEvent, { at: 333 })
+  await wait(10)
+  offA()
+  const offB = feed.subscribe(() => {})
+  await wait(10)
+  assert.equal(sources.length, 1, 'a retained feed keeps its signal stream across a dock remount')
+  assert.equal(fetches, 2, 'the pending fresh survives a session switch')
+  assert.equal(urls[1], '/quota-board/data.json?fresh=1&since=333')
+  const callsAtRemount = fetches
+  offB()
+  const offC = feed.subscribe(() => {})
+  await wait(10)
+  assert.equal(fetches, callsAtRemount, 'a remount with a retained feed must not refetch')
+  feed.dispose()
+  offC()
+  offB()
+  keep()
+}
+
+{
+  let fetches = 0
+  const feed = t.createQuotaFeed({
+    intervalMs: 600000,
+    fetchImpl: async () => {
+      fetches += 1
+      return response({ providers: [] })
+    },
+  })
+  const off = feed.subscribe(() => {})
+  await wait(0)
+  assert.equal(fetches, 1)
+  off()
+  await wait(0)
+  const offAgain = feed.subscribe(() => {})
+  await wait(0)
+  assert.equal(fetches, 1, 'resubscribing with a completed fresh snapshot must not refetch')
+  feed.dispose()
+  offAgain()
+}
+
+{
+  const doc = makeVisibilityDocument()
+  const { FakeEventSource, sources } = makeEventSourceClass()
+  let fetches = 0
+  let aborted = false
+  const feed = t.createQuotaFeed({
+    intervalMs: 600000,
+    document: doc,
+    EventSource: FakeEventSource,
+    fetchImpl: (url, init) => {
+      fetches += 1
+      if (fetches === 1) {
+        return new Promise((resolve, reject) => {
+          init.signal.addEventListener('abort', () => {
+            aborted = true
+            reject(new Error('aborted'))
+          }, { once: true })
+        })
+      }
+      return Promise.resolve(response({ providers: [] }))
+    },
+  })
+  const off = feed.subscribe(() => {})
+  await wait(0)
+  doc.visibilityState = 'hidden'
+  doc.emit()
+  await wait(0)
+  assert.equal(aborted, true, 'hiding should abort the in-flight quota request')
+  assert.equal(feed.getSnapshot().status, 'idle')
+  assert.equal(sources[0].closed, true)
+  doc.visibilityState = 'visible'
+  doc.emit()
+  await wait(0)
+  assert.equal(fetches, 2, 'visible again with no successful snapshot should refresh')
+  assert.equal(feed.getSnapshot().status, 'ok')
+  feed.dispose()
+  assert.equal(doc.listenerCount(), 0)
+  off()
+}
+
+{
+  const cache = new Map()
+  const inFlight = new Map()
+  let calls = 0
+  const load = async () => {
+    calls += 1
+    return { n: calls }
+  }
+  assert.equal((await hostTest.cachedRemote(cache, inFlight, 'x', 1000, false, load)).n, 1)
+  assert.equal((await hostTest.cachedRemote(cache, inFlight, 'x', 1000 + 59999, false, load)).n, 1)
+  assert.equal(calls, 1)
+  assert.equal((await hostTest.cachedRemote(cache, inFlight, 'x', 1000 + 60000, false, load)).n, 2)
+  assert.equal((await hostTest.cachedRemote(cache, inFlight, 'x', 63000, true, load, 62000)).n, 3)
+
+  const sharedCache = new Map()
+  const sharedFlight = new Map()
+  let loadCalls = 0
+  let release
+  const gate = new Promise((resolve) => { release = resolve })
+  const shared = async () => {
+    loadCalls += 1
+    await gate
+    return { shared: true }
+  }
+  const one = hostTest.cachedRemote(sharedCache, sharedFlight, 'y', 1000, true, shared)
+  const two = hostTest.cachedRemote(sharedCache, sharedFlight, 'y', 1000, true, shared)
+  await wait(0)
+  assert.equal(loadCalls, 1, 'concurrent fresh loads share one upstream call')
+  assert.equal(sharedFlight.size, 1)
+  release()
+  const together = await Promise.all([one, two])
+  assert.equal(together[0].shared, true)
+  assert.equal(together[1].shared, true)
+  assert.equal(loadCalls, 1)
+  assert.equal(sharedFlight.size, 0)
+}
+
+{
+  const cache = new Map()
+  const inFlight = new Map()
+  let calls = 0
+  let release
+  const gate = new Promise((resolve) => { release = resolve })
+  const load = async () => {
+    calls += 1
+    if (calls === 1) await gate
+    return { n: calls }
+  }
+  const normal = hostTest.cachedRemote(cache, inFlight, 'z', 1000, false, load)
+  await wait(0)
+  assert.equal(calls, 1)
+  const freshOne = hostTest.cachedRemote(cache, inFlight, 'z', 2000, true, load, 1500)
+  const freshTwo = hostTest.cachedRemote(cache, inFlight, 'z', 2000, true, load, 1500)
+  const normalDuringQueue = hostTest.cachedRemote(cache, inFlight, 'z', 2000, false, load)
+  await wait(0)
+  assert.equal(calls, 1, 'fresh arriving during an older normal read waits for one follow-up')
+  release()
+  const [first, second, third, fourth] = await Promise.all([normal, freshOne, freshTwo, normalDuringQueue])
+  assert.equal(calls, 2, 'two pages reporting the same event share one follow-up')
+  assert.equal(first.n, 1)
+  assert.equal(second.n, 2)
+  assert.equal(third.n, 2)
+  assert.equal(fourth.n, 2, 'a normal caller arriving while a fresh is queued joins the fresh result')
+  assert.equal(cache.get('z').value.n, 2)
+  assert.equal(inFlight.size, 0)
+}
+
+{
+  const cache = new Map()
+  const inFlight = new Map()
+  let calls = 0
+  let release
+  const gate = new Promise((resolve) => { release = resolve })
+  const load = async () => {
+    calls += 1
+    if (calls === 1) await gate
+    return { n: calls }
+  }
+  const one = hostTest.cachedRemote(cache, inFlight, 'q', 5000, true, load, 4000)
+  await wait(0)
+  assert.equal(calls, 1)
+  const two = hostTest.cachedRemote(cache, inFlight, 'q', 5100, true, load, 4000)
+  await wait(0)
+  assert.equal(calls, 1, 'another page with the same event reuses the post-event load')
+  release()
+  await Promise.all([one, two])
+  assert.equal(calls, 1)
+}
+
+{
+  const cache = new Map()
+  const inFlight = new Map()
+  let calls = 0
+  let release
+  const gate = new Promise((resolve) => { release = resolve })
+  const load = async () => {
+    calls += 1
+    if (calls === 1) await gate
+    return { n: calls }
+  }
+  const one = hostTest.cachedRemote(cache, inFlight, 'r', 5000, true, load, 4000)
+  await wait(0)
+  assert.equal(calls, 1)
+  const two = hostTest.cachedRemote(cache, inFlight, 'r', 5500, true, load, 5200)
+  await wait(0)
+  assert.equal(calls, 1, 'a newer event queues after the in-flight fresh load')
+  release()
+  assert.equal((await one).n, 1)
+  assert.equal((await two).n, 2)
+  assert.equal(calls, 2)
+  assert.equal(inFlight.size, 0)
+}
+
+{
+  const cache = new Map()
+  const inFlight = new Map()
+  let calls = 0
+  let release
+  const gate = new Promise((resolve) => { release = resolve })
+  const load = async () => {
+    calls += 1
+    if (calls === 1) await gate
+    return { n: calls }
+  }
+  const started = Date.now()
+  const one = hostTest.cachedRemote(cache, inFlight, 'gap', started, true, load, started)
+  await wait(0)
+  assert.equal(calls, 1)
+  const two = hostTest.cachedRemote(cache, inFlight, 'gap', Date.now(), true, load, Date.now())
+  release()
+  assert.equal((await one).n, 1)
+  assert.equal((await two).n, 2)
+  assert.ok(Date.now() - started >= 800, 'queued follow-up also respects the one-second load spacing')
+  assert.equal(inFlight.size, 0)
+}
+
+{
+  const cache = new Map()
+  const inFlight = new Map()
+  let calls = 0
+  const load = async () => ({ n: (calls += 1) })
+  const startedAt = Date.now() - 10
+  assert.equal((await hostTest.cachedRemote(cache, inFlight, 'cool', startedAt, false, load)).n, 1)
+  const waitStart = Date.now()
+  const fresh = await hostTest.cachedRemote(cache, inFlight, 'cool', waitStart, true, load, waitStart)
+  assert.equal(fresh.n, 2)
+  assert.ok(Date.now() - waitStart >= 700, 'Host caps forced loads to one per coalescing second')
+}
+
+{
+  const windowsCalls = []
+  const balanceCalls = []
+  const result = await hostTest.quotaSummary(4242, true, {
+    sources: [
+      { id: 'opencode-go', name: 'OpenCode Go' },
+      { id: 'volcengine', name: '火山引擎 Ark' },
+      { id: 'session-title', name: 'hidden internal' },
+      { id: 'dormant', name: 'dormant', active: false },
+      { id: 'deepseek-account', name: 'DeepSeek 官方' },
+      { id: 'opencode-go', name: 'duplicate' },
+    ],
+    windowsFor: async (id, now, fresh, since) => {
+      windowsCalls.push({ id, now, fresh, since })
+      return { error: null, windows: { fiveHour: { percent: 10 }, weekly: null, monthly: null } }
+    },
+    balanceFor: async (now, fresh, since) => {
+      balanceCalls.push({ now, fresh, since })
+      return { error: null, balance: { wallets: [{ currency: 'CNY', balance: '1' }], bonusWallets: [] } }
+    },
+  }, 4000)
+  assert.deepEqual(result.providers.map((provider) => provider.id), ['opencode-go', 'deepseek-account'])
+  assert.deepEqual(windowsCalls, [{ id: 'opencode-go', now: 4242, fresh: true, since: 4000 }])
+  assert.deepEqual(balanceCalls, [{ now: 4242, fresh: true, since: 4000 }])
+  assert.equal(result.providers[0].windows.fiveHour.percent, 10)
+  assert.equal(result.providers[1].balance.wallets[0].balance, '1')
+  assert.equal('totals' in result, false)
+  for (const removed of ['local', 'models', 'calls', 'total']) {
+    assert.equal(removed in result.providers[0], false, `quota-only payload must not include ${removed}`)
+  }
+}
+
+{
+  const makeRes = () => ({
+    code: 0,
+    headers: null,
+    chunks: [],
+    ended: false,
+    close: null,
+    writeHead(code, headers) { this.code = code; this.headers = headers },
+    write(chunk) { this.chunks.push(chunk) },
+    end() { this.ended = true },
+    on(type, listener) { if (type === 'close') this.close = listener },
+  })
+  const hub = hostTest.createSignalHub({ keepAliveMs: 10, now: () => 42 })
+  const res = makeRes()
+  hub.attach({ method: 'GET' }, res)
+  assert.equal(hub.size(), 1)
+  assert.equal(res.code, 200)
+  assert.match(res.headers['content-type'], /^text\/event-stream/)
+  hub.broadcast()
+  assert.match(res.chunks.join(''), /event: quota-changed\n/)
+  assert.match(res.chunks.join(''), /"at":42/)
+  await wait(25)
+  assert.match(res.chunks.join(''), /: keep-alive/)
+  res.close()
+  assert.equal(hub.size(), 0)
+  const before = res.chunks.length
+  hub.broadcast()
+  assert.equal(res.chunks.length, before)
+
+  const second = makeRes()
+  hub.attach({ method: 'GET' }, second)
+  hub.closeAll()
+  assert.equal(hub.size(), 0)
+  assert.equal(second.ended, true)
+
+  const slowHub = hostTest.createSignalHub({ keepAliveMs: 0 })
+  const slow = makeRes()
+  slow.write = () => false
+  slowHub.attach({ method: 'GET' }, slow)
+  assert.equal(slowHub.size(), 0, 'a backed-up stream should be closed instead of buffering')
+  assert.equal(slow.ended, true)
+
+  assert.equal(hostTest.isFreshRequest({ url: '/quota-board/data.json?fresh=1' }), true)
+  assert.equal(hostTest.isFreshRequest({ url: '/quota-board/data.json' }), false)
+  assert.equal(hostTest.isFreshRequest(null), false)
+  assert.equal(hostTest.freshSinceOf({ url: '/quota-board/data.json?fresh=1&since=1766000000000' }), 1766000000000)
+  assert.equal(hostTest.freshSinceOf({ url: '/quota-board/data.json?fresh=1&since=nope' }), null)
+  assert.equal(hostTest.freshSinceOf(null), null)
 }
 
 console.log('quota-watch tests: PASS')

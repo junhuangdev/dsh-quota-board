@@ -17,11 +17,16 @@ import { join } from 'node:path'
 import { zstdDecompressSync } from 'node:zlib'
 
 const ROUTE = '/quota-board/data.json'
+const SIGNAL_ROUTE = '/quota-board/events'
+const SIGNAL_EVENT = 'quota-changed'
+const SIGNAL_KEEPALIVE_MS = 60 * 1000
+const HIDDEN_PROVIDER_IDS = new Set(['volcengine'])
 const SESSIONS_ROOT = join(homedir(), '.dsh', 'sessions')
 const ZSTD_MAGIC = 0xfd2fb528
 const FIVE_HOURS = 5 * 60 * 60 * 1000
 const SEVEN_DAYS = 7 * 24 * 60 * 60 * 1000
 const REMOTE_TTL = 60 * 1000
+const FRESH_MIN_INTERVAL_MS = 1000
 const REMOTE_TIMEOUT = 6000
 
 /** Display facts for the providers this profile routes through. */
@@ -367,21 +372,89 @@ async function fetchVolcUsage() {
   return { error: null, windows }
 }
 
-const remoteCache = new Map()
+function createDeferred() {
+  let resolve
+  let reject
+  const promise = new Promise((onResolve, onReject) => {
+    resolve = onResolve
+    reject = onReject
+  })
+  return { promise, resolve, reject }
+}
 
-async function providerWindows(id, now) {
+function startRemoteLoad(state, cache, inFlight, key, startedAt, load) {
+  const running = { startedAt, promise: null }
+  running.promise = (async () => {
+    const value = await load()
+    cache.set(key, { at: startedAt, value })
+    return value
+  })()
+  state.running = running
+  const settle = () => {
+    if (state.running !== running) return
+    state.running = null
+    const queued = state.queued
+    if (queued) {
+      const startQueued = () => {
+        state.queued = null
+        const next = startRemoteLoad(state, cache, inFlight, key, Date.now(), load)
+        next.then(queued.deferred.resolve, queued.deferred.reject)
+      }
+      const delay = Math.max(0, running.startedAt + FRESH_MIN_INTERVAL_MS - Date.now())
+      if (delay > 0) setTimeout(startQueued, delay)
+      else startQueued()
+    } else {
+      inFlight.delete(key)
+    }
+  }
+  running.promise.then(settle, settle)
+  return running.promise
+}
+
+/**
+ * One remote read per provider at a time, plus at most one queued fresh read.
+ * `since` is the source event's timestamp: a result whose load started at or
+ * after it already covers the event, so late callers from other pages join it.
+ * A fresh read arriving while an older load is still running queues exactly one
+ * follow-up instead of reusing the pre-event answer.
+ */
+async function cachedRemote(cache, inFlight, key, now, fresh, load, since = now) {
+  let state = inFlight.get(key)
+  if (!state) {
+    const cached = cache.get(key)
+    if (!fresh) {
+      if (cached && now - cached.at < REMOTE_TTL) return cached.value
+    } else if (cached && cached.at >= since) {
+      return cached.value
+    } else if (cached && now - cached.at < FRESH_MIN_INTERVAL_MS) {
+      await new Promise((resolve) => setTimeout(resolve, FRESH_MIN_INTERVAL_MS - (now - cached.at)))
+      return cachedRemote(cache, inFlight, key, Date.now(), fresh, load, since)
+    }
+    state = { running: null, queued: null }
+    inFlight.set(key, state)
+    return startRemoteLoad(state, cache, inFlight, key, now, load)
+  }
+  if (state.queued) return state.queued.promise
+  if (!fresh) return state.running.promise
+  if (state.running.startedAt >= since) return state.running.promise
+  const deferred = createDeferred()
+  state.queued = { deferred, promise: deferred.promise }
+  return state.queued.promise
+}
+
+const remoteCache = new Map()
+const remoteInFlight = new Map()
+
+async function providerWindows(id, now, fresh = false, since = now) {
   const fetcher = id === 'opencode-go' ? fetchOpenCodeUsage : id === 'volcengine' ? fetchVolcUsage : null
   if (!fetcher) return { error: null, windows: null }
-  const cached = remoteCache.get(id)
-  if (cached && now - cached.at < REMOTE_TTL) return cached.value
-  let value
-  try {
-    value = await fetcher()
-  } catch (error) {
-    value = { error: String((error && error.message) || error), windows: null }
-  }
-  remoteCache.set(id, { at: now, value })
-  return value
+  return cachedRemote(remoteCache, remoteInFlight, id, now, fresh, async () => {
+    try {
+      return await fetcher()
+    } catch (error) {
+      return { error: String((error && error.message) || error), windows: null }
+    }
+  }, since)
 }
 
 /**
@@ -389,28 +462,28 @@ async function providerWindows(id, now) {
  * grant, so this needs no API key and no extra sign-in.
  */
 const balanceCache = new Map()
+const balanceInFlight = new Map()
 
-async function deepseekBalance(now) {
-  const cached = balanceCache.get('deepseek-account')
-  if (cached && now - cached.at < REMOTE_TTL) return cached.value
-  let value
-  try {
-    if (!accountService) throw new Error('账号服务不可用')
-    const result = await accountService.getBalance({ locale: 'zh-CN' })
-    if (!result) value = { error: '未登录', balance: null }
-    else if (result.status !== 'ready') value = { error: '余额查询失败', balance: null }
-    else value = {
-      error: null,
-      balance: {
-        wallets: result.value.map((wallet) => ({ currency: wallet.currency, balance: wallet.balance })),
-        bonusWallets: result.bonusWallets.map((wallet) => ({ currency: wallet.currency, balance: wallet.balance })),
-      },
+async function deepseekBalance(now, fresh = false, since = now) {
+  return cachedRemote(balanceCache, balanceInFlight, 'deepseek-account', now, fresh, async () => {
+    let value
+    try {
+      if (!accountService) throw new Error('账号服务不可用')
+      const result = await accountService.getBalance({ locale: 'zh-CN' })
+      if (!result) value = { error: '未登录', balance: null }
+      else if (result.status !== 'ready') value = { error: '余额查询失败', balance: null }
+      else value = {
+        error: null,
+        balance: {
+          wallets: result.value.map((wallet) => ({ currency: wallet.currency, balance: wallet.balance })),
+          bonusWallets: result.bonusWallets.map((wallet) => ({ currency: wallet.currency, balance: wallet.balance })),
+        },
+      }
+    } catch (error) {
+      value = { error: String((error && error.message) || error), balance: null }
     }
-  } catch (error) {
-    value = { error: String((error && error.message) || error), balance: null }
-  }
-  balanceCache.set('deepseek-account', { at: now, value })
-  return value
+    return value
+  }, since)
 }
 
 /* ------------------------------------------------------------------ */
@@ -511,14 +584,151 @@ async function summary() {
   }
 }
 
+function selectQuotaProviders(providers) {
+  const out = []
+  const seen = new Set()
+  for (const provider of Array.isArray(providers) ? providers : []) {
+    const id = provider && provider.id
+    if (typeof id !== 'string' || seen.has(id)) continue
+    if (provider.active === false) continue
+    if (INTERNAL_PROVIDER.test(id) || HIDDEN_PROVIDER_IDS.has(id)) continue
+    seen.add(id)
+    out.push(provider)
+  }
+  return out
+}
+
+function activeQuotaProviders() {
+  if (!llmService) return []
+  try {
+    return selectQuotaProviders(llmService.listProviders())
+  } catch {
+    return []
+  }
+}
+
+/**
+ * Quota-only response for the one-pane UI. It deliberately skips session-log
+ * history, model totals, hidden providers and inactive/internals.
+ */
+async function quotaSummary(now = Date.now(), fresh = false, loaders = {}, since = now) {
+  const sources = Array.isArray(loaders.sources) ? selectQuotaProviders(loaders.sources) : activeQuotaProviders()
+  const windowsFor = loaders.windowsFor || providerWindows
+  const balanceFor = loaders.balanceFor || deepseekBalance
+  const providers = await Promise.all(sources.map(async (provider) => {
+    const id = provider.id
+    let usage = { error: null, windows: null }
+    let balance = null
+    if (id === 'deepseek-account') balance = await balanceFor(now, fresh, since)
+    else usage = await windowsFor(id, now, fresh, since)
+    const known = PROVIDERS[id]
+    return {
+      id,
+      active: true,
+      name: known ? known.name : provider.name || id,
+      auth: known ? known.auth : '',
+      windows: usage.windows,
+      windowsError: usage.error,
+      balance: balance ? balance.balance : null,
+      balanceError: balance ? balance.error : null,
+    }
+  }))
+  return { generatedAt: now, providers }
+}
+
+function createSignalHub(options = {}) {
+  const keepAliveMs = options.keepAliveMs ?? SIGNAL_KEEPALIVE_MS
+  const now = options.now || (() => Date.now())
+  const clients = new Set()
+
+  function remove(client) {
+    if (client.closed) return
+    client.closed = true
+    if (client.keepAlive !== null) clearInterval(client.keepAlive)
+    client.keepAlive = null
+    clients.delete(client)
+  }
+
+  function write(client, chunk) {
+    if (client.closed) return
+    try {
+      if (client.res.write(chunk) === false) throw new Error('signal stream backpressure')
+    } catch {
+      remove(client)
+      try { client.res.end() } catch (_error) {}
+    }
+  }
+
+  function broadcast() {
+    if (clients.size === 0) return
+    const chunk = `event: ${SIGNAL_EVENT}\ndata: ${JSON.stringify({ at: now() })}\n\n`
+    for (const client of [...clients]) write(client, chunk)
+  }
+
+  function attach(req, res) {
+    if (req && req.method && req.method !== 'GET') {
+      res.writeHead(405, { allow: 'GET' })
+      res.end()
+      return () => {}
+    }
+    res.writeHead(200, {
+      'content-type': 'text/event-stream; charset=utf-8',
+      'cache-control': 'no-cache, no-transform, no-store',
+      connection: 'keep-alive',
+      'x-accel-buffering': 'no',
+    })
+    const client = { res, closed: false, keepAlive: null }
+    const close = () => remove(client)
+    if (keepAliveMs > 0) {
+      client.keepAlive = setInterval(() => { write(client, ': keep-alive\n\n') }, keepAliveMs)
+      if (typeof client.keepAlive.unref === 'function') client.keepAlive.unref()
+    }
+    res.on('close', close)
+    res.on('error', close)
+    clients.add(client)
+    write(client, ': connected\n\n')
+    return close
+  }
+
+  function closeAll() {
+    for (const client of [...clients]) {
+      const res = client.res
+      remove(client)
+      try { res.end() } catch (_error) {}
+    }
+  }
+
+  return { attach, broadcast, closeAll, size: () => clients.size }
+}
+
+function isFreshRequest(request) {
+  try {
+    return new URL(request ? request.url : ROUTE, 'http://quota-board.local').searchParams.get('fresh') === '1'
+  } catch (_error) {
+    return false
+  }
+}
+
+function freshSinceOf(request) {
+  try {
+    const value = Number(new URL(request ? request.url : ROUTE, 'http://quota-board.local').searchParams.get('since'))
+    return Number.isFinite(value) && value > 0 ? value : null
+  } catch (_error) {
+    return null
+  }
+}
+
 /* ------------------------------------------------------------------ */
 /* Wiring                                                              */
 /* ------------------------------------------------------------------ */
 
-async function respond() {
+async function respond(request) {
   let body
   try {
-    body = JSON.stringify(await summary())
+    const now = Date.now()
+    const fresh = isFreshRequest(request)
+    const since = fresh ? Math.min(freshSinceOf(request) ?? now, now) : now
+    body = JSON.stringify(await quotaSummary(now, fresh, {}, since))
   } catch (error) {
     return new Response(JSON.stringify({ error: String((error && error.message) || error) }), {
       status: 500,
@@ -534,7 +744,16 @@ async function respond() {
   })
 }
 
-export const __test = { seedActiveProviders }
+export const __test = {
+  seedActiveProviders,
+  cachedRemote,
+  selectQuotaProviders,
+  quotaSummary,
+  createSignalHub,
+  isFreshRequest,
+  freshSinceOf,
+  signalEvent: SIGNAL_EVENT,
+}
 
 export function apply(ctx) {
   // Credentials must be injected before they can be read; the data route is
@@ -544,9 +763,25 @@ export function apply(ctx) {
     llmService = scoped.llm
     accountService = scoped.deepseekAccount
     void loadCredentialModule()
+    const signalHub = createSignalHub()
+    scoped.effect(() => {
+      const removeData = scoped.webServer.register({ kind: 'exact', path: ROUTE, resource: (request) => respond(request) })
+      const removeSignals = scoped.webServer.register({
+        kind: 'exact',
+        path: SIGNAL_ROUTE,
+        handler: (req, res) => { signalHub.attach(req, res) },
+      })
+      return () => {
+        removeSignals()
+        removeData()
+        signalHub.closeAll()
+      }
+    }, 'quota board: HTTP routes')
     scoped.effect(
-      () => scoped.webServer.register({ kind: 'exact', path: ROUTE, resource: () => respond() }),
-      'quota board: data route',
+      () => scoped.on('session/event', (_session, event) => {
+        if (event && event.type === 'turn/end') signalHub.broadcast()
+      }),
+      'quota board: turn-end signals',
     )
   })
 }

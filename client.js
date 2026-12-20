@@ -7,7 +7,12 @@ window.__ModuleLoader__.load({
 
     const NS = 'quota-board'
     const DATA_URL = '/quota-board/data.json'
-    const REFRESH_MS = 5 * 60 * 1000
+    const SIGNAL_URL = '/quota-board/events'
+    const SIGNAL_EVENT = 'quota-changed'
+    const REFRESH_MS = 30 * 60 * 1000
+    const STALE_REFRESH_MS = 5 * 60 * 1000
+    const SIGNAL_COALESCE_MS = 1000
+    const SIGNAL_RETRY_MS = 30 * 1000
     const LEGACY_PANEL_ID = 'view-4a857444-quota-board'
     const WINDOWS = [
       { key: 'fiveHour', shortKey: 'fiveHourShort', labelKey: 'fiveHourLabel' },
@@ -49,7 +54,7 @@ window.__ModuleLoader__.load({
         currentModelPlan: '当前模型所用套餐',
         currentModelAccount: '当前模型所用账号',
         updatedAt: '更新于 {time}',
-        refreshEvery: '每 5 分钟自动刷新',
+        refreshEvery: '每 30 分钟自动刷新 · 任务结束后更新',
         stale: '刷新失败，显示上次结果',
         staleAt: '刷新失败，显示 {time} 的结果',
         staleTag: '上次结果',
@@ -96,7 +101,7 @@ window.__ModuleLoader__.load({
         currentModelPlan: 'current model plan',
         currentModelAccount: 'current model account',
         updatedAt: 'Updated {time}',
-        refreshEvery: 'refreshes every 5 min',
+        refreshEvery: 'refreshes every 30 min and after tasks',
         stale: 'Refresh failed — showing last result',
         staleAt: 'Refresh failed — showing result from {time}',
         staleTag: 'Last result',
@@ -246,26 +251,56 @@ window.__ModuleLoader__.load({
       const fetchImpl = opts.fetchImpl || ((url, init) => fetch(url, init))
       const getNow = opts.now || (() => Date.now())
       const intervalMs = opts.intervalMs || REFRESH_MS
+      const staleAfterMs = opts.staleAfterMs || STALE_REFRESH_MS
+      const signalCoalesceMs = opts.signalCoalesceMs ?? SIGNAL_COALESCE_MS
+      const signalRetryMs = opts.signalRetryMs ?? SIGNAL_RETRY_MS
       const doc = opts.document || (typeof document !== 'undefined' ? document : null)
+      const EventSourceImpl = opts.EventSource !== undefined
+        ? opts.EventSource
+        : (typeof document !== 'undefined' && typeof EventSource !== 'undefined' ? EventSource : null)
       const listeners = new Set()
       let snapshot = { status: 'idle', data: null, error: null, receivedAt: 0 }
       let timer = null
       let visibleListener = null
       let inFlight = null
+      let inFlightController = null
+      let queuedFresh = null
       let started = false
+      let signalSource = null
+      let signalTimer = null
+      let signalRetryTimer = null
+      let signalSince = null
+      let signalNeedsCatchup = false
 
       function publish(patch) {
         snapshot = { ...snapshot, ...patch }
         for (const listener of [...listeners]) listener()
       }
 
-      function refresh() {
-        if (inFlight) return inFlight
-        inFlight = (async () => {
+      function refresh(options) {
+        const fresh = Boolean(options && options.fresh)
+        const since = fresh && Number.isFinite(options && options.since) ? options.since : null
+        if (inFlight) {
+          if (fresh) {
+            if (queuedFresh === null) queuedFresh = { since }
+            else if (since === null) queuedFresh.since = null
+            else if (queuedFresh.since !== null) queuedFresh.since = Math.max(queuedFresh.since, since)
+          }
+          return inFlight
+        }
+        const controller = typeof AbortController !== 'undefined' ? new AbortController() : null
+        const current = (async () => {
           try {
-            const response = await fetchImpl(DATA_URL, { cache: 'no-store' })
+            const suffix = since === null ? '?fresh=1' : `?fresh=1&since=${encodeURIComponent(Math.floor(since))}`
+            const url = fresh ? `${DATA_URL}${suffix}` : DATA_URL
+            const response = await fetchImpl(url, {
+              cache: 'no-store',
+              signal: controller ? controller.signal : undefined,
+            })
+            if (controller && controller.signal.aborted) return snapshot
             if (!response.ok) throw new Error(`HTTP ${response.status}`)
             const payload = await response.json()
+            if (controller && controller.signal.aborted) return snapshot
             if (!payload || typeof payload !== 'object' || !Array.isArray(payload.providers)) {
               throw new Error('Invalid quota response')
             }
@@ -277,20 +312,38 @@ window.__ModuleLoader__.load({
               receivedAt,
             })
           } catch (error) {
+            if (controller && controller.signal.aborted) return snapshot
             publish({
               status: snapshot.data ? 'stale' : 'error',
               error: (error && error.message) || String(error),
             })
-          } finally {
-            inFlight = null
           }
           return snapshot
         })()
-        return inFlight
+        inFlight = current
+        inFlightController = controller
+        const finish = () => {
+          if (inFlight !== current) return
+          inFlight = null
+          inFlightController = null
+          if (queuedFresh !== null) {
+            const nextSince = queuedFresh.since
+            queuedFresh = null
+            if (started && isVisible()) {
+              void refresh(nextSince === null ? { fresh: true } : { fresh: true, since: nextSince })
+            }
+          }
+        }
+        void current.then(finish, finish)
+        return current
       }
 
       function isVisible() {
         return !doc || doc.visibilityState === 'visible'
+      }
+
+      function dataNeedsRefresh() {
+        return shouldRefreshOnDemand(snapshot.receivedAt, getNow(), staleAfterMs)
       }
 
       function armTimer() {
@@ -302,6 +355,86 @@ window.__ModuleLoader__.load({
         timer = null
       }
 
+      function abortInFlight() {
+        if (!inFlight) return
+        const controller = inFlightController
+        inFlight = null
+        inFlightController = null
+        if (controller) {
+          try { controller.abort() } catch (_error) {}
+        }
+      }
+
+      function disconnectSignal() {
+        if (signalTimer !== null) clearTimeout(signalTimer)
+        signalTimer = null
+        signalSince = null
+        if (signalRetryTimer !== null) clearTimeout(signalRetryTimer)
+        signalRetryTimer = null
+        if (signalSource) {
+          const source = signalSource
+          signalSource = null
+          try {
+            if (typeof source.close === 'function') source.close()
+          } catch (_error) {}
+        }
+      }
+
+      function scheduleSignalRetry() {
+        if (signalRetryTimer !== null || !started || !isVisible() || !EventSourceImpl) return
+        signalRetryTimer = setTimeout(() => {
+          signalRetryTimer = null
+          connectSignal()
+        }, signalRetryMs)
+      }
+
+      function connectSignal() {
+        if (!EventSourceImpl || !started || !isVisible() || signalSource) return
+        let source
+        try {
+          source = new EventSourceImpl(SIGNAL_URL)
+        } catch (_error) {
+          signalNeedsCatchup = true
+          scheduleSignalRetry()
+          return
+        }
+        signalSource = source
+        source.onopen = () => {
+          if (signalSource !== source || !signalNeedsCatchup) return
+          signalNeedsCatchup = false
+          if (started && isVisible()) void refresh({ fresh: true })
+        }
+        if (typeof source.addEventListener === 'function') {
+          source.addEventListener(SIGNAL_EVENT, (message) => {
+            if (!started || !isVisible()) return
+            let at = null
+            try {
+              const payload = JSON.parse(message && message.data)
+              if (Number.isFinite(payload && payload.at)) at = payload.at
+            } catch (_error) {}
+            if (at !== null) signalSince = signalSince === null ? at : Math.max(signalSince, at)
+            if (signalTimer !== null) return
+            signalTimer = setTimeout(() => {
+              signalTimer = null
+              const since = signalSince
+              signalSince = null
+              if (started && isVisible()) {
+                void refresh(since === null ? { fresh: true } : { fresh: true, since })
+              }
+            }, signalCoalesceMs)
+          })
+        }
+        source.onerror = () => {
+          if (signalSource !== source) return
+          signalSource = null
+          signalNeedsCatchup = true
+          try {
+            if (typeof source.close === 'function') source.close()
+          } catch (_error) {}
+          scheduleSignalRetry()
+        }
+      }
+
       function start() {
         if (started) return
         started = true
@@ -310,16 +443,21 @@ window.__ModuleLoader__.load({
             if (!started) return
             if (isVisible()) {
               armTimer()
-              void refresh()
+              connectSignal()
+              if (dataNeedsRefresh()) void refresh()
             } else {
               disarmTimer()
+              queuedFresh = null
+              disconnectSignal()
+              abortInFlight()
             }
           }
           doc.addEventListener('visibilitychange', visibleListener)
         }
         if (isVisible()) {
           armTimer()
-          void refresh()
+          connectSignal()
+          if (dataNeedsRefresh()) void refresh()
         }
       }
 
@@ -327,6 +465,10 @@ window.__ModuleLoader__.load({
         if (!started) return
         started = false
         disarmTimer()
+        disconnectSignal()
+        queuedFresh = null
+        signalNeedsCatchup = false
+        abortInFlight()
         if (doc && visibleListener) doc.removeEventListener('visibilitychange', visibleListener)
         visibleListener = null
       }
@@ -366,8 +508,8 @@ window.__ModuleLoader__.load({
       }
     }
 
-    function shouldRefreshOnOpen(receivedAt, now) {
-      return !receivedAt || now - receivedAt >= REFRESH_MS
+    function shouldRefreshOnDemand(receivedAt, now, staleAfterMs = STALE_REFRESH_MS) {
+      return !receivedAt || now - receivedAt >= staleAfterMs
     }
 
     const CSS = `
@@ -923,7 +1065,7 @@ window.__ModuleLoader__.load({
 
       useEffect(() => {
         if (!open) return
-        if (shouldRefreshOnOpen(feedState.receivedAt, Date.now())) void feed.refresh()
+        if (shouldRefreshOnDemand(feedState.receivedAt, Date.now())) void feed.refresh()
       }, [open, feed, feedState.receivedAt])
 
       useEffect(() => {
@@ -1187,7 +1329,9 @@ window.__ModuleLoader__.load({
     const testApi = {
       DICT,
       refreshIntervalMs: REFRESH_MS,
-      shouldRefreshOnOpen,
+      staleAfterMs: STALE_REFRESH_MS,
+      shouldRefreshOnDemand,
+      signalEvent: SIGNAL_EVENT,
       formatText,
       QuotaDock,
       buildWindowStates,
@@ -1209,7 +1353,11 @@ window.__ModuleLoader__.load({
       apply(ctx) {
         ctx.effect(() => ctx.locale.register(NS, { zh: DICT.zh, en: DICT.en }), 'quota board: dictionaries')
         const feed = createQuotaFeed()
-        ctx.effect(() => () => feed.dispose(), 'quota board: feed')
+        const keepFeed = feed.subscribe(() => {})
+        ctx.effect(() => () => {
+          keepFeed()
+          feed.dispose()
+        }, 'quota board: feed')
         ctx.slots.inject('conversation.input.dock', () => ctx.slots.register(
           {
             name: 'conversation.input.dock',

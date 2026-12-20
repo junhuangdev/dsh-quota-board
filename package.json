@@ -1,6 +1,6 @@
 {
   "name": "dsh-quota-board",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "private": true,
   "description": "API 额度常驻条：一行显示当前模型服务商的剩余额度与 DeepSeek 官方余额，点击原地展开全部额度明细。",
   "type": "module",
