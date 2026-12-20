@@ -298,4 +298,79 @@ const response = (payload, status = 200) => ({
   assert.equal(merged.has('session-title'), false)
 }
 
+{
+  assert.equal(t.refreshIntervalMs, 300000)
+  assert.equal(t.shouldRefreshOnOpen(1000, 1000 + 299999), false)
+  assert.equal(t.shouldRefreshOnOpen(1000, 1000 + 300000), true)
+  assert.equal(t.shouldRefreshOnOpen(0, 1), true)
+
+  const listeners = new Set()
+  const doc = {
+    visibilityState: 'visible',
+    addEventListener(type, listener) {
+      if (type === 'visibilitychange') listeners.add(listener)
+    },
+    removeEventListener(type, listener) {
+      if (type === 'visibilitychange') listeners.delete(listener)
+    },
+    emit() {
+      for (const listener of [...listeners]) listener()
+    },
+  }
+  let calls = 0
+  const feed = t.createQuotaFeed({
+    intervalMs: 40,
+    document: doc,
+    fetchImpl: async () => {
+      calls += 1
+      return response({ providers: [] })
+    },
+  })
+  const off = feed.subscribe(() => {})
+  assert.equal(calls, 1)
+  await wait(90)
+  assert.ok(calls >= 2, `visible feed should poll, got ${calls}`)
+
+  doc.visibilityState = 'hidden'
+  doc.emit()
+  const hiddenAt = calls
+  await wait(110)
+  assert.equal(calls, hiddenAt, 'hidden document should stop polling')
+
+  doc.visibilityState = 'visible'
+  doc.emit()
+  await wait(0)
+  assert.equal(calls, hiddenAt + 1, 'visible again should refresh immediately')
+  await wait(90)
+  assert.ok(calls >= hiddenAt + 2, 'visible again should restart polling')
+  feed.dispose()
+  assert.equal(listeners.size, 0)
+  const stoppedAt = calls
+  await wait(80)
+  assert.equal(calls, stoppedAt, 'dispose should stop polling after resume')
+  off()
+}
+
+{
+  let calls = 0
+  let release
+  const gate = new Promise((resolve) => { release = resolve })
+  const feed = t.createQuotaFeed({
+    intervalMs: 600000,
+    fetchImpl: async () => {
+      calls += 1
+      await gate
+      return response({ providers: [] })
+    },
+  })
+  const first = feed.refresh()
+  const second = feed.refresh()
+  assert.equal(first, second)
+  assert.equal(calls, 1)
+  release()
+  await first
+  assert.equal(calls, 1)
+  feed.dispose()
+}
+
 console.log('quota-watch tests: PASS')

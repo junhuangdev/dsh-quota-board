@@ -30,7 +30,7 @@
 
 ## 行为
 
-- 一个页面共用一个数据 feed：挂载时拉 `/quota-board/data.json`，每 30 秒刷新，切回标签页时刷新；多实例不重复请求。
+- 一个页面共用一个数据 feed：挂载时拉 `/quota-board/data.json`；页面可见时每 5 分钟轮询一次，隐藏时停表、不再请求，重新可见立即刷新并恢复计时；点开总览时只有上次成功超过 5 分钟才补刷一次。多实例共享、in-flight 不叠请求。
 - 当前模型的服务商变了，第一段跟着换；其他来源的摘要仍在。Host 的 provider 顺序用于其他家，不按余额大小重排。
 - 单个窗口缺失时显示 `—`；不拿其它窗口或本机数据替代。缺重置时间时写「重置时间未知」；读屏不会悄悄省略缺窗口的那一项。
 - 取数或服务商接口失败时，保留上一次成功结果：收起条显示「上次结果」并写进 aria-label（紧凑时缩成「上次」，完整文字仍在 aria-label），展开层写「刷新失败，显示 HH:mm 的结果」/「额度刷新失败」，不显示假的 0%。当前家报错但其他家还有旧数据时也显示该标签。窗口、余额分别记上次成功时间 `windowAt` / `balanceAt`；任一展示来源 stale 时整条标 stale。
@@ -44,4 +44,4 @@
 - 数据边界/换算/降级测试：`node test/quota-watch.test.mjs`
 - SSR 文案与分支覆盖：`node docs/specs/assets/DSH-QUOTA/evidence/A4/render-smoke.mjs`
 - 真实组件布局测量（Chrome，1600–320px）：`node docs/specs/assets/DSH-QUOTA/evidence/A8/layout-smoke.mjs`
-- 版本：`0.3.0`
+- 版本：`0.3.1`

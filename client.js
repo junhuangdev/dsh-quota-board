@@ -7,7 +7,7 @@ window.__ModuleLoader__.load({
 
     const NS = 'quota-board'
     const DATA_URL = '/quota-board/data.json'
-    const REFRESH_MS = 30000
+    const REFRESH_MS = 5 * 60 * 1000
     const LEGACY_PANEL_ID = 'view-4a857444-quota-board'
     const WINDOWS = [
       { key: 'fiveHour', shortKey: 'fiveHourShort', labelKey: 'fiveHourLabel' },
@@ -49,7 +49,7 @@ window.__ModuleLoader__.load({
         currentModelPlan: '当前模型所用套餐',
         currentModelAccount: '当前模型所用账号',
         updatedAt: '更新于 {time}',
-        every30s: '每 30 秒自动刷新',
+        refreshEvery: '每 5 分钟自动刷新',
         stale: '刷新失败，显示上次结果',
         staleAt: '刷新失败，显示 {time} 的结果',
         staleTag: '上次结果',
@@ -96,7 +96,7 @@ window.__ModuleLoader__.load({
         currentModelPlan: 'current model plan',
         currentModelAccount: 'current model account',
         updatedAt: 'Updated {time}',
-        every30s: 'refreshes every 30s',
+        refreshEvery: 'refreshes every 5 min',
         stale: 'Refresh failed — showing last result',
         staleAt: 'Refresh failed — showing result from {time}',
         staleTag: 'Last result',
@@ -252,6 +252,7 @@ window.__ModuleLoader__.load({
       let timer = null
       let visibleListener = null
       let inFlight = null
+      let started = false
 
       function publish(patch) {
         snapshot = { ...snapshot, ...patch }
@@ -288,21 +289,44 @@ window.__ModuleLoader__.load({
         return inFlight
       }
 
+      function isVisible() {
+        return !doc || doc.visibilityState === 'visible'
+      }
+
+      function armTimer() {
+        if (timer === null) timer = setInterval(() => { void refresh() }, intervalMs)
+      }
+
+      function disarmTimer() {
+        if (timer !== null) clearInterval(timer)
+        timer = null
+      }
+
       function start() {
-        if (timer !== null) return
-        timer = setInterval(() => { void refresh() }, intervalMs)
+        if (started) return
+        started = true
         if (doc) {
           visibleListener = () => {
-            if (doc.visibilityState === 'visible') void refresh()
+            if (!started) return
+            if (isVisible()) {
+              armTimer()
+              void refresh()
+            } else {
+              disarmTimer()
+            }
           }
           doc.addEventListener('visibilitychange', visibleListener)
         }
-        void refresh()
+        if (isVisible()) {
+          armTimer()
+          void refresh()
+        }
       }
 
       function stop() {
-        if (timer !== null) clearInterval(timer)
-        timer = null
+        if (!started) return
+        started = false
+        disarmTimer()
         if (doc && visibleListener) doc.removeEventListener('visibilitychange', visibleListener)
         visibleListener = null
       }
@@ -340,6 +364,10 @@ window.__ModuleLoader__.load({
       } catch (_error) {
         return '—'
       }
+    }
+
+    function shouldRefreshOnOpen(receivedAt, now) {
+      return !receivedAt || now - receivedAt >= REFRESH_MS
     }
 
     const CSS = `
@@ -894,6 +922,11 @@ window.__ModuleLoader__.load({
       }, [kind])
 
       useEffect(() => {
+        if (!open) return
+        if (shouldRefreshOnOpen(feedState.receivedAt, Date.now())) void feed.refresh()
+      }, [open, feed, feedState.receivedAt])
+
+      useEffect(() => {
         if (!open) return undefined
         const onPointerDown = (event) => {
           if (rootRef.current && !rootRef.current.contains(event.target)) setOpen(false)
@@ -1125,7 +1158,7 @@ window.__ModuleLoader__.load({
                   ? tr('refreshFailed')
                   : tr('updatedAt', { time: dataClock }),
             ),
-            h('span', { className: 'dsh-quota-watch-foot-note' }, tr('every30s')),
+            h('span', { className: 'dsh-quota-watch-foot-note' }, tr('refreshEvery')),
           ),
         )
       }
@@ -1153,6 +1186,8 @@ window.__ModuleLoader__.load({
 
     const testApi = {
       DICT,
+      refreshIntervalMs: REFRESH_MS,
+      shouldRefreshOnOpen,
       formatText,
       QuotaDock,
       buildWindowStates,
