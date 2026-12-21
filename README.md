@@ -2,6 +2,18 @@
 
 输入框上方常驻一行额度摘要，写消息和等任务时都在：当前模型所属服务商的剩余额度，加上 DeepSeek 官方账号的余额。点一下在原地展开「额度总览」；不再需要离开对话去另一个页面。
 
+## 安装
+
+把这段交给你的 DeepSeek Harness：
+
+```text
+请安装这个 DeepSeek Harness 插件：https://github.com/junhuangdev/dsh-quota-board 。先读 README 并确认当前版本的插件接口，安装到我的当前 profile；完成后告诉我启用了哪些东西、怎么验收、怎么卸载。安装前先说明会改哪些文件。
+```
+
+也可以把 README 的仓库地址交给 DSH，让它按当前安装版本的接口为你安装。本项目是社区插件，跟随 DSH 当前接口维护；版本以仓库 release 为准。
+
+如果想从零做一个自己的额度插件，可以把仓库里的 [`PROMPT.md`](./PROMPT.md) 交给 DSH，按当前环境生成自己的版本。
+
 ## 看什么
 
 - **常驻只有一行**：第一段是当前会话模型所属服务商（例如 `OpenCode Go`）在 5 小时、周、月三个窗口的剩余百分比，中间用一条细竖线接第二段 `DeepSeek 官方 余额 ¥xx.xx`。
@@ -41,7 +53,9 @@
 
 - Host：`index.js`（只读 `/quota-board/data.json` 轻量额度响应 + `/quota-board/events` SSE 的 `turn/end` 信号）
 - Client：`client.js`（`conversation.input.dock`，id `quota-watch`，order 30）
-- 数据边界/换算/降级测试：`node test/quota-watch.test.mjs`
-- SSR 文案与分支覆盖：`node docs/specs/assets/DSH-QUOTA/evidence/A4/render-smoke.mjs`
-- 真实组件布局测量（Chrome，1600–320px）：`node docs/specs/assets/DSH-QUOTA/evidence/A8/layout-smoke.mjs`
+- 数据边界、换算、降级与刷新测试：`npm test`
 - 版本：`0.4.1`
+
+## 许可证
+
+MIT，见 `LICENSE`。
