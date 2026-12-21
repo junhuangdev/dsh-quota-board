@@ -1,5 +1,7 @@
 # API 额度
 
+> **已归档**：开发和安装已迁到 [`junhuangdev/dsh-plugins`](https://github.com/junhuangdev/dsh-plugins) 的 `plugins/dsh-quota-board/`，本仓库只保留历史版本，不再更新。
+
 输入框上方常驻一行额度摘要，写消息和等任务时都在：当前模型所属服务商的剩余额度，加上 DeepSeek 官方账号的余额。点一下在原地展开「额度总览」；不再需要离开对话去另一个页面。
 
 ## 安装
